@@ -880,3 +880,323 @@ fn test_init_creates_todo_and_never_overwrites() {
     assert_eq!(bare.status.code(), Some(2), "{:?}", bare);
     assert!(!dir.join("c/TODO.md").exists());
 }
+
+#[test]
+fn test_preset_runs_one_step_type_twice_with_different_configs() {
+    let tmp = fixture(&[
+        ("a.rs", "fn a() {}\n"),
+        ("b.py", "b = 1\n"),
+        ("skip/c.rs", "fn c() {}\n"),
+        (
+            "reformat.json",
+            r##"{"lic": {"exclude": ["skip"], "steps": [
+                {"use": "header", "text": "// L", "file_extensions": [".rs"]},
+                {"use": "header", "text": "# L", "file_extensions": [".py"]}
+            ]}}"##,
+        ),
+    ]);
+    let dir = tmp.path();
+    let out = run(dir, &["-p", "lic", "."]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "a.rs"), "// L\n\nfn a() {}\n");
+    assert_eq!(read(dir, "b.py"), "# L\n\nb = 1\n");
+    assert_eq!(
+        read(dir, "skip/c.rs"),
+        "fn c() {}\n",
+        "preset exclude applies"
+    );
+}
+
+#[test]
+fn test_preset_level_extensions_apply_to_steps_without_their_own() {
+    let tmp = fixture(&[
+        ("a.txt", "x  \n"),
+        ("b.cfg", "y  \n"),
+        (
+            "reformat.json",
+            r#"{"p": {"steps": ["clean"], "file_extensions": ["cfg"]}}"#,
+        ),
+    ]);
+    let dir = tmp.path();
+    let out = run(dir, &["-p", "p", "."]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "a.txt"), "x  \n");
+    assert_eq!(read(dir, "b.cfg"), "y\n");
+}
+
+#[test]
+fn test_rename_records_moves_and_undo_reverses_them() {
+    let tmp = fixture(&[("t/UserList.tmpl", "x"), ("t/Other.txt", "y")]);
+    let dir = tmp.path();
+
+    let out = run(dir, &["rename_files", "--to-lowercase", "-d", "t"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(
+        !dir.join("changes.json").exists(),
+        "a dry run writes no record"
+    );
+
+    let out = run(dir, &["rename_files", "--to-lowercase", "t"]);
+    assert!(out.status.success(), "{:?}", out);
+    let record = read(dir, "changes.json");
+    assert!(record.contains(r#""from": "t/UserList.tmpl""#), "{record}");
+    assert!(dir.join("t/userlist.tmpl").exists());
+
+    let out = run(dir, &["rename_files", "--to-uppercase", "t"]);
+    assert_eq!(out.status.code(), Some(2), "an existing record is refused");
+
+    let out = run(dir, &["undo", "changes.json"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(dir.join("t/UserList.tmpl").exists());
+    assert!(dir.join("t/Other.txt").exists());
+    assert!(!dir.join("changes.json").exists(), "the record is deleted");
+}
+
+#[test]
+fn test_rename_scope_proposes_reference_fixes() {
+    let tmp = fixture(&[
+        ("t/UserList.tmpl", "x"),
+        ("src/main.go", "render(\"t/UserList.tmpl\")\n"),
+    ]);
+    let dir = tmp.path();
+    let out = run(
+        dir,
+        &["rename_files", "--to-lowercase", "--scope", "src", "t"],
+    );
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "src/main.go"), "render(\"t/UserList.tmpl\")\n");
+
+    let out = run(dir, &["apply_fixes", "fixes.json"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "src/main.go"), "render(\"t/userlist.tmpl\")\n");
+}
+
+#[test]
+fn test_undo_reverses_a_pipeline_with_rename_and_group() {
+    let tmp = fixture(&[
+        ("t/X_1.txt", "1"),
+        ("t/X_2.txt", "2"),
+        (
+            "reformat.json",
+            r#"{"p": {"steps": ["rename", "group"], "rename": {"case_transform": "lowercase"}}}"#,
+        ),
+    ]);
+    let dir = tmp.path();
+    let out = run(dir, &["-p", "p", "t"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(dir.join("t/x/x_1.txt").exists());
+
+    let out = run(dir, &["undo", "changes.json"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "t/X_1.txt"), "1");
+    assert!(!dir.join("t/x").exists(), "the group directory is removed");
+}
+
+#[test]
+fn test_undo_refuses_a_record_that_no_longer_matches() {
+    let tmp = fixture(&[("A.txt", "a"), ("B.txt", "b")]);
+    let dir = tmp.path();
+    assert!(run(dir, &["rename_files", "--to-lowercase", "."])
+        .status
+        .success());
+    fs::remove_file(dir.join("b.txt")).unwrap();
+
+    let out = run(dir, &["undo", "changes.json"]);
+    assert_eq!(out.status.code(), Some(2), "{:?}", out);
+    assert!(dir.join("a.txt").exists(), "nothing moves on a conflict");
+    assert!(dir.join("changes.json").exists(), "the record is kept");
+}
+
+#[test]
+fn test_format_json_reports_changes_on_stdout_only() {
+    let tmp = fixture(&[("a.txt", "ok\nb  \n"), ("b.txt", "ok\n")]);
+    let dir = tmp.path();
+    let out = run(dir, &["clean", "--check", "--format", "json", "."]);
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stdout is JSON");
+    assert_eq!(doc["changed"][0]["path"], "a.txt");
+    assert_eq!(doc["changed"][0]["line"], 2);
+    assert_eq!(doc["changed"][0]["steps"]["clean"], 1);
+    assert_eq!(doc["examined"], 2);
+    assert_eq!(doc["dry_run"], true);
+    assert_eq!(read(dir, "a.txt"), "ok\nb  \n");
+}
+
+#[test]
+fn test_format_github_annotates_files_and_renames() {
+    let tmp = fixture(&[("Up.txt", "x  \n")]);
+    let dir = tmp.path();
+    let out = run(dir, &["-p", "p", "--format", "github", "."]);
+    assert_eq!(out.status.code(), Some(2), "no reformat.json: {:?}", out);
+
+    fs::write(
+        dir.join("reformat.json"),
+        r#"{"p": {"steps": ["clean", "rename"], "rename": {"case_transform": "lowercase"}}}"#,
+    )
+    .unwrap();
+    let out = run(dir, &["-p", "p", "--check", "--format", "github", "."]);
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+    assert_eq!(
+        stdout(&out),
+        "::warning file=Up.txt,line=1::reformat clean would change this file\n\
+         ::warning file=Up.txt::reformat: would be renamed to up.txt\n"
+    );
+}
+
+#[test]
+fn test_format_conflicts_with_diff() {
+    let tmp = fixture(&[("a.txt", "x\n")]);
+    let out = run(tmp.path(), &["clean", "--diff", "--format", "json", "."]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn test_header_comment_mode_covers_languages_and_gates_ci() {
+    let tmp = fixture(&[
+        ("a.rs", "fn a() {}\n"),
+        ("b.py", "b = 1\n"),
+        ("c.txt", "c\n"),
+    ]);
+    let dir = tmp.path();
+    let args = [
+        "header",
+        "--comment",
+        "--text",
+        "SPDX-License-Identifier: MIT",
+    ];
+
+    let out = run(dir, &[&args[..], &["--check", "."]].concat());
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+
+    let out = run(dir, &[&args[..], &["."]].concat());
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(
+        read(dir, "a.rs"),
+        "// SPDX-License-Identifier: MIT\n\nfn a() {}\n"
+    );
+    assert_eq!(
+        read(dir, "b.py"),
+        "# SPDX-License-Identifier: MIT\n\nb = 1\n"
+    );
+    assert_eq!(read(dir, "c.txt"), "c\n", "no comment syntax for .txt");
+
+    let out = run(dir, &[&args[..], &["--check", "."]].concat());
+    assert_eq!(out.status.code(), Some(0), "{:?}", out);
+}
+
+/// Regenerate with: reformat schema > reformat.schema.json
+#[test]
+fn test_published_schema_matches_the_config_types() {
+    let tmp = fixture(&[]);
+    let out = run(tmp.path(), &["schema"]);
+    assert!(out.status.success(), "{:?}", out);
+    let published =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../reformat.schema.json"))
+            .unwrap();
+    assert_eq!(
+        stdout(&out).replace("\r\n", "\n"),
+        published.replace("\r\n", "\n"),
+        "reformat.schema.json is stale; regenerate it with `reformat schema`"
+    );
+}
+
+#[test]
+fn test_presets_checks_every_preset_and_ignores_schema_key() {
+    let tmp = fixture(&[
+        ("a.txt", "x  \n"),
+        (
+            "reformat.json",
+            r#"{"$schema": "./reformat.schema.json",
+                "ok": {"steps": ["clean"]},
+                "bad": {"steps": ["clean", {"use": "replace", "patterns": [{"find": "(", "replace": ""}]}]}}"#,
+        ),
+    ]);
+    let dir = tmp.path();
+    let out = run(dir, &["presets"]);
+    assert_eq!(out.status.code(), Some(2), "{:?}", out);
+    let listing = stdout(&out);
+    assert!(listing.contains("  ok: clean\n"), "{listing}");
+    assert!(
+        listing.contains("  bad: clean, replace\n    invalid:"),
+        "{listing}"
+    );
+
+    let out = run(dir, &["-p", "ok", "."]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "a.txt"), "x\n");
+}
+
+#[test]
+fn test_rename_regex_and_dirs_then_undo() {
+    let tmp = fixture(&[("Shots 2024/IMG_7.jpeg", "x"), (".hidden/IMG_8.jpeg", "y")]);
+    let dir = tmp.path();
+    let out = run(
+        dir,
+        &[
+            "rename_files",
+            "--dirs",
+            "--underscored",
+            "--regex",
+            r"^IMG_(\d+)\.jpeg$",
+            "photo-${1}.jpg",
+            ".",
+        ],
+    );
+    assert!(out.status.success(), "{:?}", out);
+    // The regex runs first; --underscored then turns its `-` into `_`.
+    assert_eq!(read(dir, "Shots_2024/photo_7.jpg"), "x");
+    assert!(
+        dir.join(".hidden/IMG_8.jpeg").exists(),
+        "hidden dirs are not walked"
+    );
+    let record = read(dir, "changes.json");
+    assert!(
+        record.contains(r#""type": "directory_renamed""#),
+        "{record}"
+    );
+
+    let out = run(dir, &["undo", "changes.json"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "Shots 2024/IMG_7.jpeg"), "x");
+}
+
+#[test]
+fn test_rename_no_record_writes_none_and_ignores_an_existing_one() {
+    let tmp = fixture(&[
+        ("t/A.txt", "a"),
+        ("src/main.go", "load(\"t/A.txt\")\n"),
+        ("changes.json", "earlier"),
+    ]);
+    let dir = tmp.path();
+    let out = run(
+        dir,
+        &[
+            "rename_files",
+            "--to-lowercase",
+            "--no-record",
+            "--scope",
+            "src",
+            "t",
+        ],
+    );
+    assert!(out.status.success(), "{:?}", out);
+    assert!(dir.join("t/a.txt").exists());
+    assert_eq!(read(dir, "changes.json"), "earlier", "left untouched");
+    assert!(
+        read(dir, "fixes.json").contains("t/a.txt"),
+        "--scope still works"
+    );
+
+    let out = run(
+        dir,
+        &[
+            "rename_files",
+            "--to-uppercase",
+            "--no-record",
+            "--changes-file",
+            "x.json",
+            "t",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2), "the flags conflict");
+}

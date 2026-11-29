@@ -8,10 +8,17 @@ use crate::step::{ContentStep, FileTarget};
 /// Options for header management
 #[derive(Debug, Clone)]
 pub struct HeaderOptions {
-    /// The header text to insert (without comment markers -- those are part of the text)
+    /// The header text to insert. Unless `comment` is set, it includes its
+    /// comment markers.
     pub text: String,
     /// If true, replace {year} in the header text with the current year
     pub update_year: bool,
+    /// `text` is the body only: each file gets it in its own comment syntax,
+    /// and files with no known syntax are skipped
+    pub comment: bool,
+    /// A regex. A comment block at the top of the file that matches it is
+    /// replaced by the header, such as an old licence with another name
+    pub replace_existing: Option<String>,
     /// File extensions to process; empty matches every file
     pub file_extensions: Vec<String>,
     /// Process directories recursively
@@ -25,6 +32,8 @@ impl Default for HeaderOptions {
         HeaderOptions {
             text: String::new(),
             update_year: false,
+            comment: false,
+            replace_existing: None,
             file_extensions: vec![
                 ".py", ".pyx", ".pxd", ".pxi", ".c", ".h", ".cpp", ".hpp", ".rs", ".go", ".java",
                 ".js", ".ts", ".jsx", ".tsx",
@@ -42,13 +51,188 @@ const BOM: &str = "\u{FEFF}";
 
 const PYTHON_EXTENSIONS: &[&str] = &[".py", ".pyx", ".pxd", ".pxi"];
 
+/// A language's comment syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentStyle {
+    /// Each line starts with the marker, as `//` and `#` do.
+    Line(&'static str),
+    /// The text sits between an opening and a closing marker.
+    Block(&'static str, &'static str),
+}
+
+const COMMENT_STYLES: &[(CommentStyle, &[&str])] = &[
+    (
+        CommentStyle::Line("//"),
+        &[
+            "rs", "go", "java", "js", "mjs", "cjs", "ts", "jsx", "tsx", "c", "h", "cc", "cpp",
+            "cxx", "hpp", "hh", "cs", "swift", "kt", "kts", "scala", "dart", "zig", "proto",
+            "scss", "less",
+        ],
+    ),
+    (
+        CommentStyle::Line("#"),
+        &[
+            "py", "pyx", "pxd", "pxi", "sh", "bash", "zsh", "fish", "rb", "pl", "pm", "r", "yaml",
+            "yml", "toml", "cmake", "mk", "ps1", "tf", "nix", "jl", "ex", "exs", "nim",
+        ],
+    ),
+    (
+        CommentStyle::Line("--"),
+        &["sql", "lua", "hs", "elm", "ada"],
+    ),
+    (
+        CommentStyle::Line(";;"),
+        &["el", "lisp", "clj", "cljs", "scm"],
+    ),
+    (CommentStyle::Line("%"), &["tex", "erl"]),
+    (CommentStyle::Block("/*", "*/"), &["css"]),
+    (
+        CommentStyle::Block("<!--", "-->"),
+        &["html", "htm", "xml", "svg", "vue"],
+    ),
+];
+
+impl CommentStyle {
+    /// The comment syntax of `path`, from its name or extension.
+    pub fn of(path: &Path) -> Option<CommentStyle> {
+        let name = path.file_name()?.to_str()?;
+        if matches!(
+            name,
+            "Makefile" | "makefile" | "GNUmakefile" | "Dockerfile" | "CMakeLists.txt"
+        ) {
+            return Some(CommentStyle::Line("#"));
+        }
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        COMMENT_STYLES
+            .iter()
+            .find(|(_, exts)| exts.contains(&ext.as_str()))
+            .map(|(style, _)| *style)
+    }
+
+    /// Every style in the table.
+    fn all() -> impl Iterator<Item = CommentStyle> {
+        COMMENT_STYLES.iter().map(|(style, _)| *style)
+    }
+
+    /// `body` as a comment in this style. Blank lines get no trailing space.
+    pub fn render(&self, body: &str) -> String {
+        match *self {
+            CommentStyle::Line(marker) => body
+                .split('\n')
+                .map(|line| {
+                    if line.is_empty() {
+                        marker.to_string()
+                    } else {
+                        format!("{} {}", marker, line)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            CommentStyle::Block(open, close) if !body.contains('\n') => {
+                format!("{} {} {}", open, body, close)
+            }
+            CommentStyle::Block("/*", close) => {
+                let lines: Vec<String> = body
+                    .split('\n')
+                    .map(|l| {
+                        if l.is_empty() {
+                            " *".to_string()
+                        } else {
+                            format!(" * {}", l)
+                        }
+                    })
+                    .collect();
+                format!("/*\n{}\n {}", lines.join("\n"), close)
+            }
+            CommentStyle::Block(open, close) => format!("{}\n{}\n{}", open, body, close),
+        }
+    }
+
+    /// The style a header written with its own markers uses, from its first line.
+    fn infer(text: &str) -> Option<CommentStyle> {
+        let first = text.lines().next()?.trim_start();
+        for (open, close) in [("/*", "*/"), ("<!--", "-->")] {
+            if first.starts_with(open) {
+                return Some(CommentStyle::Block(open, close));
+            }
+        }
+        CommentStyle::all()
+            .filter_map(|s| match s {
+                CommentStyle::Line(m) if first.starts_with(m) => Some(m),
+                _ => None,
+            })
+            .max_by_key(|m| m.len())
+            .map(CommentStyle::Line)
+    }
+
+    /// The end of the comment block that starts at `content[start..]`,
+    /// excluding the final line terminator, or `None` if none starts there.
+    fn block_end(&self, content: &str, start: usize) -> Option<usize> {
+        let rest = &content[start..];
+        match *self {
+            CommentStyle::Line(marker) => {
+                let mut end = None;
+                let mut pos = start;
+                for (line, terminator) in crate::lines::split_lines(rest) {
+                    if !line.trim_start().starts_with(marker) {
+                        break;
+                    }
+                    end = Some(pos + line.len());
+                    pos += line.len() + terminator.len();
+                }
+                end
+            }
+            CommentStyle::Block(open, close) => {
+                if !rest.starts_with(open) {
+                    return None;
+                }
+                let close_at = rest[open.len()..].find(close)? + open.len() + close.len();
+                // Through the end of the line the block closes on.
+                let line_end = rest[close_at..]
+                    .find(['\n', '\r'])
+                    .map_or(rest.len(), |i| close_at + i);
+                Some(start + line_end)
+            }
+        }
+    }
+}
+
+/// A header as written in one comment style, and the pattern that finds it.
+#[derive(Debug)]
+struct Rendered {
+    style: Option<CommentStyle>,
+    text: String,
+    /// Matches the header with any year and any line terminator.
+    detector: Regex,
+}
+
+impl Rendered {
+    fn new(style: Option<CommentStyle>, text: String) -> crate::Result<Self> {
+        // Escape the header, then let any year and any line terminator vary,
+        // so a header from a previous year or in a CRLF file is recognised.
+        // `\d{2}` is a quantifier; escaping its braces matched a literal "{2}".
+        let escaped = regex::escape(&text);
+        let flexible = Regex::new(r"(?:19|20)\d{2}")
+            .unwrap()
+            .replace_all(&escaped, r"\d{4}")
+            .replace('\n', r"(?:\r\n|\n|\r)");
+        let detector = Regex::new(&flexible)
+            .map_err(|e| anyhow::anyhow!("failed to compile header detection regex: {}", e))?;
+        Ok(Rendered {
+            style,
+            text,
+            detector,
+        })
+    }
+}
+
 /// File header manager: insert or update headers at the top of source files
 pub struct HeaderManager {
     options: HeaderOptions,
-    /// The resolved header text (with year substitution applied)
-    resolved_header: String,
-    /// Regex to detect if the header (or a year-variant of it) already exists
-    header_detector: Option<Regex>,
+    /// The header in each comment style, or once as written without `comment`.
+    rendered: Vec<Rendered>,
+    /// `replace_existing`, compiled
+    replace_existing: Option<Regex>,
     /// A PEP 263 encoding declaration, which must stay on line 1 or 2
     coding_line: Regex,
 }
@@ -59,37 +243,53 @@ impl HeaderManager {
         if !options.update_year && options.text.contains("{year}") {
             anyhow::bail!("header text contains {{year}}, which needs update_year (--update-year)");
         }
-        let resolved_header = if options.update_year {
+        let resolved = if options.update_year {
             let year = chrono::Utc::now().format("%Y").to_string();
             options.text.replace("{year}", &year)
         } else {
             options.text.clone()
         };
 
-        // Escape the header, then let any year and any line terminator vary,
-        // so a header from a previous year or in a CRLF file is recognised.
-        // `\d{2}` is a quantifier; escaping its braces matched a literal "{2}".
-        let header_detector =
-            if !resolved_header.is_empty() {
-                let escaped = regex::escape(&resolved_header);
-                let flexible = Regex::new(r"(?:19|20)\d{2}")
-                    .unwrap()
-                    .replace_all(&escaped, r"\d{4}")
-                    .replace('\n', r"(?:\r\n|\n|\r)");
-                Some(Regex::new(&flexible).map_err(|e| {
-                    anyhow::anyhow!("failed to compile header detection regex: {}", e)
-                })?)
-            } else {
-                None
-            };
+        let rendered = if resolved.is_empty() {
+            Vec::new()
+        } else if options.comment {
+            CommentStyle::all()
+                .map(|style| Rendered::new(Some(style), style.render(&resolved)))
+                .collect::<crate::Result<_>>()?
+        } else {
+            vec![Rendered::new(CommentStyle::infer(&resolved), resolved)?]
+        };
+        let replace_existing = options
+            .replace_existing
+            .as_deref()
+            .map(|re| {
+                Regex::new(re).map_err(|e| anyhow::anyhow!("invalid replace_existing: {}", e))
+            })
+            .transpose()?;
+        if replace_existing.is_some() && rendered.iter().any(|r| r.style.is_none()) {
+            anyhow::bail!(
+                "replace_existing needs to know where the old header ends: start the header \
+                 text with a comment marker, or use comment mode (--comment)"
+            );
+        }
 
         Ok(HeaderManager {
             options,
-            resolved_header,
-            header_detector,
+            rendered,
+            replace_existing,
             coding_line: Regex::new(r"^[ \t\f]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+")
                 .expect("coding line pattern is a compile-time constant"),
         })
+    }
+
+    /// The header for `path`: its comment style's in comment mode.
+    fn rendered_for(&self, path: &Path) -> Option<&Rendered> {
+        if self.options.comment {
+            let style = CommentStyle::of(path)?;
+            self.rendered.iter().find(|r| r.style == Some(style))
+        } else {
+            self.rendered.first()
+        }
     }
 
     /// Byte offset at which a header may legitimately begin: the start of the
@@ -147,7 +347,7 @@ impl ContentStep for HeaderManager {
     }
 
     fn accepts(&self, file: &FileTarget) -> bool {
-        !self.resolved_header.is_empty()
+        self.rendered_for(&file.path).is_some()
             && crate::step::accepts_by_extension(
                 file,
                 &self.options.file_extensions,
@@ -156,6 +356,7 @@ impl ContentStep for HeaderManager {
     }
 
     fn transform(&self, text: &str, file: &FileTarget) -> Option<(String, usize)> {
+        let rendered = self.rendered_for(&file.path)?;
         // A byte-order mark must stay the first thing in the file.
         let (bom, content) = match text.strip_prefix(BOM) {
             Some(rest) => (BOM, rest),
@@ -164,34 +365,35 @@ impl ContentStep for HeaderManager {
         // The header is written with the file's own terminator, so a CRLF
         // file does not gain LF lines.
         let newline = crate::lines::first_terminator(content);
-        let header = self.resolved_header.replace('\n', newline);
+        let header = rendered.text.replace('\n', newline);
+        let replaced = |start: usize, end: usize| {
+            let updated = format!("{}{}{}{}", bom, &content[..start], header, &content[end..]);
+            (updated != text).then_some((updated, 1))
+        };
 
         // Detection is anchored to the header zone, so a year-variant string
         // elsewhere in the body is not mistaken for this file's header.
         let zone = self.header_zone(content, file);
-        if let Some(ref detector) = self.header_detector {
-            if let Some(m) = detector
-                .find_at(content, zone)
-                .filter(|m| m.start() == zone)
-                // The whole line must match: `Copyright 2026 A` is not a
-                // header for `Copyright 2019 AB Corp`.
-                .filter(|m| {
-                    header.ends_with(['\n', '\r'])
-                        || content[m.end()..].is_empty()
-                        || content[m.end()..].starts_with(['\n', '\r'])
-                })
-            {
-                if m.as_str() == header {
-                    return None;
+        if let Some(m) = rendered
+            .detector
+            .find_at(content, zone)
+            .filter(|m| m.start() == zone)
+            // The whole line must match: `Copyright 2026 A` is not a
+            // header for `Copyright 2019 AB Corp`.
+            .filter(|m| {
+                header.ends_with(['\n', '\r'])
+                    || content[m.end()..].is_empty()
+                    || content[m.end()..].starts_with(['\n', '\r'])
+            })
+        {
+            return replaced(m.start(), m.end());
+        }
+
+        if let (Some(re), Some(style)) = (&self.replace_existing, rendered.style) {
+            if let Some(end) = style.block_end(content, zone) {
+                if re.is_match(&content[zone..end]) {
+                    return replaced(zone, end);
                 }
-                let updated = format!(
-                    "{}{}{}{}",
-                    bom,
-                    &content[..m.start()],
-                    header,
-                    &content[m.end()..]
-                );
-                return Some((updated, 1));
             }
         }
 
@@ -669,5 +871,105 @@ mod tests {
             ..Default::default()
         });
         assert!(result.is_err());
+    }
+
+    fn apply_with(options: HeaderOptions, name: &str, text: &str) -> Option<String> {
+        let manager = HeaderManager::new(options).unwrap();
+        let file = FileTarget::file(Path::new(name));
+        if !manager.accepts(&file) {
+            return None;
+        }
+        Some(
+            manager
+                .transform(text, &file)
+                .map_or(text.to_string(), |(t, _)| t),
+        )
+    }
+
+    fn comment_mode(text: &str) -> HeaderOptions {
+        HeaderOptions {
+            text: text.to_string(),
+            comment: true,
+            file_extensions: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_comment_mode_uses_each_files_syntax() {
+        let o = || comment_mode("Copyright X\n\nMIT");
+        assert_eq!(
+            apply_with(o(), "a.rs", "fn a() {}\n").unwrap(),
+            "// Copyright X\n//\n// MIT\n\nfn a() {}\n"
+        );
+        assert_eq!(
+            apply_with(o(), "Makefile", "all:\n").unwrap(),
+            "# Copyright X\n#\n# MIT\n\nall:\n"
+        );
+        assert_eq!(
+            apply_with(o(), "a.css", "a {}\n").unwrap(),
+            "/*\n * Copyright X\n *\n * MIT\n */\n\na {}\n"
+        );
+        assert_eq!(
+            apply_with(comment_mode("X"), "a.html", "<p>\n").unwrap(),
+            "<!-- X -->\n\n<p>\n"
+        );
+        assert_eq!(
+            apply_with(o(), "a.unknown", "x\n"),
+            None,
+            "unknown syntax is skipped"
+        );
+    }
+
+    #[test]
+    fn test_comment_mode_is_idempotent_and_updates_years() {
+        let o = || HeaderOptions {
+            update_year: true,
+            ..comment_mode("Copyright {year} X")
+        };
+        let year = chrono::Utc::now().format("%Y").to_string();
+        let once = apply_with(o(), "a.py", "# Copyright 2001 X\nx = 1\n").unwrap();
+        assert_eq!(once, format!("# Copyright {year} X\nx = 1\n"));
+        assert_eq!(apply_with(o(), "a.py", &once).unwrap(), once);
+    }
+
+    #[test]
+    fn test_replace_existing_swaps_a_matching_comment_block() {
+        let o = |re: &str| HeaderOptions {
+            replace_existing: Some(re.to_string()),
+            ..comment_mode("Copyright New Co")
+        };
+        let old = "// Copyright Old Co\n// All rights reserved.\n\nfn a() {}\n";
+        assert_eq!(
+            apply_with(o("Copyright"), "a.rs", old).unwrap(),
+            "// Copyright New Co\n\nfn a() {}\n"
+        );
+        // A leading comment that does not match is kept, and the header added.
+        assert_eq!(
+            apply_with(o("Copyright"), "a.rs", "// helper\nfn a() {}\n").unwrap(),
+            "// Copyright New Co\n\n// helper\nfn a() {}\n"
+        );
+        let css = "/* Copyright Old\n   more */\na {}\n";
+        assert_eq!(
+            apply_with(o("Old"), "a.css", css).unwrap(),
+            "/* Copyright New Co */\na {}\n"
+        );
+        // Markers in the text say where a plain header's block ends.
+        let plain = HeaderOptions {
+            text: "# (c) New".to_string(),
+            replace_existing: Some("Old".to_string()),
+            file_extensions: Vec::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_with(plain, "a.py", "# (c) Old\nx\n").unwrap(),
+            "# (c) New\nx\n"
+        );
+        let unmarked = HeaderOptions {
+            text: "(c) New".to_string(),
+            replace_existing: Some("Old".to_string()),
+            ..Default::default()
+        };
+        assert!(HeaderManager::new(unmarked).is_err());
     }
 }

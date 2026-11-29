@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
+use crate::ascii::AsciiOptions;
 use crate::case::CaseFormat;
 use crate::converter::{CaseConverter, ConvertOptions};
 use crate::emoji::EmojiOptions;
@@ -22,13 +23,39 @@ use crate::whitespace::WhitespaceOptions;
 /// Root configuration: a map of preset names to preset definitions.
 pub type ReformatConfig = HashMap<String, Preset>;
 
+/// The JSON Schema of `reformat.json`. A top-level `$schema` key, which
+/// editors use to find it, is allowed and ignored.
+#[cfg(feature = "schema")]
+pub fn json_schema() -> serde_json::Value {
+    let mut schema = schemars::schema_for!(ReformatConfig);
+    schema.insert("title".into(), "reformat.json".into());
+    schema.insert(
+        "properties".into(),
+        serde_json::json!({ "$schema": { "type": "string" } }),
+    );
+    schema.to_value()
+}
+
 /// A named preset defining an ordered list of transformation steps.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
-    /// Ordered list of step names to execute.
-    /// Valid values: see [`VALID_STEPS`].
-    pub steps: Vec<String>,
+    /// Ordered steps. A name takes its config from the field of that name; an
+    /// object `{"use": NAME, ...}` carries its own. Valid names: [`VALID_STEPS`].
+    pub steps: Vec<StepEntry>,
+    /// Extensions for every step that leaves `file_extensions` unset.
+    #[serde(default)]
+    pub file_extensions: Option<Vec<String>>,
+    /// Recursion for every step that leaves `recursive` unset.
+    #[serde(default)]
+    pub recursive: Option<bool>,
+    /// Globs added to `--include` for every step.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Globs added to `--exclude` for every step.
+    #[serde(default)]
+    pub exclude: Vec<String>,
     #[serde(default)]
     pub rename: Option<RenameConfig>,
     #[serde(default)]
@@ -51,6 +78,314 @@ pub struct Preset {
     pub editorconfig: Option<EditorConfigConfig>,
     #[serde(default)]
     pub todo: Option<TodoConfig>,
+    #[serde(default)]
+    pub ascii: Option<AsciiConfig>,
+}
+
+/// One entry of [`Preset::steps`].
+#[derive(Debug, Clone)]
+pub enum StepEntry {
+    /// A step name. Its config is the preset's field of that name.
+    Named(String),
+    /// A step with its own config, written `{"use": NAME, ...}`.
+    Inline(Box<StepSpec>),
+}
+
+impl StepEntry {
+    /// The step name.
+    pub fn name(&self) -> &str {
+        match self {
+            StepEntry::Named(name) => name,
+            StepEntry::Inline(spec) => spec.name(),
+        }
+    }
+}
+
+impl From<&str> for StepEntry {
+    fn from(name: &str) -> Self {
+        StepEntry::Named(name.to_string())
+    }
+}
+
+impl PartialEq<&str> for StepEntry {
+    fn eq(&self, other: &&str) -> bool {
+        self.name() == *other
+    }
+}
+
+impl<'de> Deserialize<'de> for StepEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(name) => Ok(StepEntry::Named(name)),
+            serde_json::Value::Object(mut fields) => {
+                let name = match fields.remove("use") {
+                    Some(serde_json::Value::String(name)) => name,
+                    _ => {
+                        return Err(D::Error::custom(
+                            "a step object needs a \"use\" key naming the step",
+                        ))
+                    }
+                };
+                StepSpec::from_value(&name, serde_json::Value::Object(fields))
+                    .map(|spec| StepEntry::Inline(Box::new(spec)))
+                    .map_err(D::Error::custom)
+            }
+            _ => Err(D::Error::custom(
+                "a step is a name, or an object with a \"use\" key",
+            )),
+        }
+    }
+}
+
+/// A step name, or an object whose `use` names the step and whose other keys
+/// are that step's config.
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for StepEntry {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StepEntry".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        fn inline<T: schemars::JsonSchema>(
+            name: &str,
+            generator: &mut schemars::SchemaGenerator,
+        ) -> serde_json::Value {
+            let mut schema = T::json_schema(generator);
+            let object = schema.ensure_object();
+            if let Some(props) = object
+                .entry("properties")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+            {
+                props.insert("use".into(), serde_json::json!({ "const": name }));
+            }
+            if let Some(required) = object
+                .entry("required")
+                .or_insert_with(|| serde_json::json!([]))
+                .as_array_mut()
+            {
+                required.push(serde_json::json!("use"));
+            }
+            schema.to_value()
+        }
+        let g = generator;
+        let objects = vec![
+            inline::<RenameConfig>("rename", g),
+            inline::<EmojiConfig>("emojis", g),
+            inline::<CleanConfig>("clean", g),
+            inline::<ConvertConfig>("convert", g),
+            inline::<GroupConfig>("group", g),
+            inline::<EndingsConfig>("endings", g),
+            inline::<IndentConfig>("indent", g),
+            inline::<ReplaceConfig>("replace", g),
+            inline::<HeaderConfig>("header", g),
+            inline::<EditorConfigConfig>("editorconfig", g),
+            inline::<TodoConfig>("todo", g),
+            inline::<AsciiConfig>("ascii", g),
+        ];
+        schemars::json_schema!({
+            "description": "A step name, or an object whose \"use\" names the step and whose other keys are its config",
+            "oneOf": [
+                { "type": "string", "enum": VALID_STEPS },
+                { "oneOf": objects },
+            ],
+        })
+    }
+}
+
+/// Evaluates `$body` with `$c` bound to the config of any [`StepSpec`].
+macro_rules! each_config {
+    ($spec:expr, $c:ident => $body:expr) => {
+        match $spec {
+            StepSpec::Rename($c) => $body,
+            StepSpec::Emojis($c) => $body,
+            StepSpec::Clean($c) => $body,
+            StepSpec::Convert($c) => $body,
+            StepSpec::Group($c) => $body,
+            StepSpec::Endings($c) => $body,
+            StepSpec::Indent($c) => $body,
+            StepSpec::Replace($c) => $body,
+            StepSpec::Header($c) => $body,
+            StepSpec::Editorconfig($c) => $body,
+            StepSpec::Todo($c) => $body,
+            StepSpec::Ascii($c) => $body,
+        }
+    };
+}
+
+/// A step and the config it runs with.
+#[derive(Debug, Clone)]
+pub enum StepSpec {
+    Rename(RenameConfig),
+    Emojis(EmojiConfig),
+    Clean(CleanConfig),
+    Convert(ConvertConfig),
+    Group(GroupConfig),
+    Endings(EndingsConfig),
+    Indent(IndentConfig),
+    Replace(ReplaceConfig),
+    Header(HeaderConfig),
+    Editorconfig(EditorConfigConfig),
+    Todo(TodoConfig),
+    Ascii(AsciiConfig),
+}
+
+impl StepSpec {
+    /// Parses the config of the step `name` from `value`.
+    pub fn from_value(name: &str, value: serde_json::Value) -> crate::Result<Self> {
+        fn parse<T: serde::de::DeserializeOwned>(
+            name: &str,
+            value: serde_json::Value,
+        ) -> crate::Result<T> {
+            serde_json::from_value(value).map_err(|e| anyhow::anyhow!("step '{}': {}", name, e))
+        }
+        Ok(match name {
+            "rename" => StepSpec::Rename(parse(name, value)?),
+            "emojis" => StepSpec::Emojis(parse(name, value)?),
+            "clean" => StepSpec::Clean(parse(name, value)?),
+            "convert" => StepSpec::Convert(parse(name, value)?),
+            "group" => StepSpec::Group(parse(name, value)?),
+            "endings" => StepSpec::Endings(parse(name, value)?),
+            "indent" => StepSpec::Indent(parse(name, value)?),
+            "replace" => StepSpec::Replace(parse(name, value)?),
+            "header" => StepSpec::Header(parse(name, value)?),
+            "editorconfig" => StepSpec::Editorconfig(parse(name, value)?),
+            "todo" => StepSpec::Todo(parse(name, value)?),
+            "ascii" => StepSpec::Ascii(parse(name, value)?),
+            other => anyhow::bail!(
+                "unknown step '{}'. Valid steps: {}",
+                other,
+                VALID_STEPS.join(", ")
+            ),
+        })
+    }
+
+    /// The step name, as used in presets.
+    pub fn name(&self) -> &'static str {
+        match self {
+            StepSpec::Rename(_) => "rename",
+            StepSpec::Emojis(_) => "emojis",
+            StepSpec::Clean(_) => "clean",
+            StepSpec::Convert(_) => "convert",
+            StepSpec::Group(_) => "group",
+            StepSpec::Endings(_) => "endings",
+            StepSpec::Indent(_) => "indent",
+            StepSpec::Replace(_) => "replace",
+            StepSpec::Header(_) => "header",
+            StepSpec::Editorconfig(_) => "editorconfig",
+            StepSpec::Todo(_) => "todo",
+            StepSpec::Ascii(_) => "ascii",
+        }
+    }
+
+    /// False for the steps that change paths: they run on their own.
+    pub fn is_content(&self) -> bool {
+        !matches!(self, StepSpec::Rename(_) | StepSpec::Group(_))
+    }
+
+    /// True if the step's changes need review, so it refuses uncommitted work.
+    pub fn needs_clean_tree(&self) -> bool {
+        matches!(
+            self,
+            StepSpec::Rename(_)
+                | StepSpec::Group(_)
+                | StepSpec::Convert(_)
+                | StepSpec::Replace(_)
+                | StepSpec::Todo(_)
+        )
+    }
+
+    fn recursive_mut(&mut self) -> &mut Option<bool> {
+        each_config!(self, c => &mut c.recursive)
+    }
+
+    /// The file selector the step filters by: extensions, or for `todo`, file
+    /// names. `None` for steps that select by other means.
+    fn selector_mut(&mut self) -> Option<&mut Option<Vec<String>>> {
+        match self {
+            StepSpec::Rename(c) => Some(&mut c.file_extensions),
+            StepSpec::Emojis(c) => Some(&mut c.file_extensions),
+            StepSpec::Clean(c) => Some(&mut c.file_extensions),
+            StepSpec::Convert(c) => Some(&mut c.file_extensions),
+            StepSpec::Endings(c) => Some(&mut c.file_extensions),
+            StepSpec::Indent(c) => Some(&mut c.file_extensions),
+            StepSpec::Replace(c) => Some(&mut c.file_extensions),
+            StepSpec::Header(c) => Some(&mut c.file_extensions),
+            StepSpec::Todo(c) => Some(&mut c.file_names),
+            StepSpec::Ascii(c) => Some(&mut c.file_extensions),
+            StepSpec::Group(_) | StepSpec::Editorconfig(_) => None,
+        }
+    }
+
+    /// The `recursive` setting the config resolves to. Unset means recursive.
+    pub fn recursive(&self) -> bool {
+        each_config!(self, c => c.recursive).unwrap_or(true)
+    }
+
+    /// Lets the step accept any file when it sets no selector of its own, so
+    /// `--include Makefile` reaches `Makefile`: the globs do the selecting.
+    pub fn widen_for_include(&mut self) {
+        if let Some(selector) = self.selector_mut() {
+            selector.get_or_insert_with(Vec::new);
+        }
+    }
+}
+
+impl Preset {
+    /// The step names, in order.
+    pub fn step_names(&self) -> Vec<String> {
+        self.steps.iter().map(|s| s.name().to_string()).collect()
+    }
+
+    /// Validates the steps and returns each with the config it runs with.
+    ///
+    /// A named step takes the preset's field of that name, or its defaults.
+    /// The preset-level `file_extensions` and `recursive` then fill whatever
+    /// each step leaves unset. `todo` selects by file name and is not given
+    /// the preset's extensions.
+    pub fn resolve(&self, label: &str) -> crate::Result<Vec<StepSpec>> {
+        validate_steps(label, &self.step_names())?;
+        let mut specs = Vec::with_capacity(self.steps.len());
+        for entry in &self.steps {
+            let mut spec = match entry {
+                StepEntry::Inline(spec) => (**spec).clone(),
+                StepEntry::Named(name) => self.named(name),
+            };
+            if let Some(v) = self.recursive {
+                spec.recursive_mut().get_or_insert(v);
+            }
+            if let (Some(v), false) = (&self.file_extensions, matches!(spec, StepSpec::Todo(_))) {
+                if let Some(selector) = spec.selector_mut() {
+                    selector.get_or_insert_with(|| v.clone());
+                }
+            }
+            specs.push(spec);
+        }
+        Ok(specs)
+    }
+
+    /// The step `name` with the preset's config for it, or its defaults.
+    fn named(&self, name: &str) -> StepSpec {
+        fn or_default<T: Clone + Default>(c: &Option<T>) -> T {
+            c.clone().unwrap_or_default()
+        }
+        match name {
+            "rename" => StepSpec::Rename(or_default(&self.rename)),
+            "emojis" => StepSpec::Emojis(or_default(&self.emojis)),
+            "clean" => StepSpec::Clean(or_default(&self.clean)),
+            "convert" => StepSpec::Convert(or_default(&self.convert)),
+            "group" => StepSpec::Group(or_default(&self.group)),
+            "endings" => StepSpec::Endings(or_default(&self.endings)),
+            "indent" => StepSpec::Indent(or_default(&self.indent)),
+            "replace" => StepSpec::Replace(or_default(&self.replace)),
+            "header" => StepSpec::Header(or_default(&self.header)),
+            "editorconfig" => StepSpec::Editorconfig(or_default(&self.editorconfig)),
+            "todo" => StepSpec::Todo(or_default(&self.todo)),
+            "ascii" => StepSpec::Ascii(or_default(&self.ascii)),
+            _ => unreachable!("validate_steps rejects unknown names"),
+        }
+    }
 }
 
 /// Valid step names for presets.
@@ -66,6 +401,7 @@ pub const VALID_STEPS: &[&str] = &[
     "header",
     "editorconfig",
     "todo",
+    "ascii",
 ];
 
 /// Validate that all steps in a preset are recognized.
@@ -89,6 +425,7 @@ pub fn validate_steps(preset_name: &str, steps: &[String]) -> crate::Result<()> 
 }
 
 /// Configuration for the rename step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenameConfig {
@@ -106,6 +443,11 @@ pub struct RenameConfig {
     pub replace_suffix: Option<Vec<String>>,
     /// "long" (YYYYMMDD) or "short" (YYMMDD).
     pub timestamp: Option<String>,
+    /// Two entries: a regex matched against the whole name, and its
+    /// replacement. Applied before the other transforms.
+    pub regex: Option<Vec<String>>,
+    /// Rename directories as well as files.
+    pub dirs: Option<bool>,
     /// Only rename files with these extensions. Applied by the caller that
     /// selects files; `RenameOptions` has no extension filter.
     pub file_extensions: Option<Vec<String>>,
@@ -147,6 +489,7 @@ impl RenameConfig {
 }
 
 /// Configuration for the emojis step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmojiConfig {
@@ -157,6 +500,7 @@ pub struct EmojiConfig {
 }
 
 /// Configuration for the todo step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TodoConfig {
@@ -185,18 +529,47 @@ impl TodoConfig {
     }
 }
 
+/// Configuration for the ascii step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsciiConfig {
+    pub file_extensions: Option<Vec<String>>,
+    pub recursive: Option<bool>,
+}
+
+impl AsciiConfig {
+    /// Builds the ASCII normalizer options this config describes.
+    pub fn to_options(&self, dry_run: bool) -> AsciiOptions {
+        let mut options = AsciiOptions {
+            dry_run,
+            ..Default::default()
+        };
+        if let Some(ref v) = self.file_extensions {
+            options.file_extensions = v.clone();
+        }
+        if let Some(v) = self.recursive {
+            options.recursive = v;
+        }
+        options
+    }
+}
+
 /// Configuration for the clean step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CleanConfig {
     pub remove_trailing: Option<bool>,
     pub insert_final_newline: Option<bool>,
     pub trim_trailing_blank_lines: Option<bool>,
+    pub strip_bom: Option<bool>,
     pub file_extensions: Option<Vec<String>>,
     pub recursive: Option<bool>,
 }
 
 /// Configuration for the convert step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConvertConfig {
@@ -217,6 +590,7 @@ pub struct ConvertConfig {
 }
 
 /// Configuration for the group step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupConfig {
@@ -228,6 +602,7 @@ pub struct GroupConfig {
 }
 
 /// Configuration for the endings step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndingsConfig {
@@ -237,6 +612,7 @@ pub struct EndingsConfig {
 }
 
 /// Configuration for the indent step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndentConfig {
@@ -247,6 +623,7 @@ pub struct IndentConfig {
 }
 
 /// A single replace pattern in config.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplacePatternEntry {
@@ -258,6 +635,9 @@ pub struct ReplacePatternEntry {
     /// Match regardless of case.
     #[serde(default)]
     pub ignore_case: bool,
+    /// Match whole words only: `getUser` does not match inside `getUserName`.
+    #[serde(default)]
+    pub word: bool,
 }
 
 impl ReplacePatternEntry {
@@ -269,6 +649,26 @@ impl ReplacePatternEntry {
         } else {
             (self.find.clone(), self.replace.clone())
         };
+        if self.word {
+            find = if self.literal {
+                // `\b` beside a non-word character would demand a word
+                // character next to it, so `$x` could never match.
+                let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                let start = if is_word(self.find.chars().next()) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                let end = if is_word(self.find.chars().next_back()) {
+                    r"\b"
+                } else {
+                    ""
+                };
+                format!("{}{}{}", start, find, end)
+            } else {
+                format!(r"\b(?:{})\b", find)
+            };
+        }
         if self.ignore_case {
             find = format!("(?i){}", find);
         }
@@ -277,6 +677,7 @@ impl ReplacePatternEntry {
 }
 
 /// Configuration for the replace step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceConfig {
@@ -286,16 +687,22 @@ pub struct ReplaceConfig {
 }
 
 /// Configuration for the header step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeaderConfig {
     pub text: Option<String>,
     pub update_year: Option<bool>,
+    /// `text` is the body only; each file gets it in its comment syntax.
+    pub comment: Option<bool>,
+    /// A regex: a leading comment block that matches it is replaced.
+    pub replace_existing: Option<String>,
     pub file_extensions: Option<Vec<String>>,
     pub recursive: Option<bool>,
 }
 
 /// Configuration for the editorconfig step.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditorConfigConfig {
@@ -341,6 +748,10 @@ impl RenameConfig {
         options.add_suffix = self.add_suffix.clone();
         options.remove_suffix = self.remove_suffix.clone();
         options.replace_prefix = pair(&self.replace_prefix, "rename.replace_prefix")?;
+        options.regex = pair(&self.regex, "rename.regex")?
+            .map(|(find, replace)| RenameOptions::compile_regex(&find, &replace))
+            .transpose()?;
+        options.dirs = self.dirs.unwrap_or(false);
         options.replace_suffix = pair(&self.replace_suffix, "rename.replace_suffix")?;
         options.timestamp_format = match self.timestamp.as_deref() {
             None => TimestampFormat::None,
@@ -394,6 +805,9 @@ impl CleanConfig {
         }
         if let Some(v) = self.trim_trailing_blank_lines {
             options.trim_trailing_blank_lines = v;
+        }
+        if let Some(v) = self.strip_bom {
+            options.strip_bom = v;
         }
         if let Some(ref v) = self.file_extensions {
             options.file_extensions = v.clone();
@@ -597,6 +1011,14 @@ impl HeaderConfig {
         if let Some(v) = self.update_year {
             options.update_year = v;
         }
+        if let Some(v) = self.comment {
+            options.comment = v;
+            // Comment mode selects by comment syntax unless told otherwise.
+            if v {
+                options.file_extensions.clear();
+            }
+        }
+        options.replace_existing = self.replace_existing.clone();
         if let Some(ref v) = self.file_extensions {
             options.file_extensions = v.clone();
         }
@@ -752,6 +1174,7 @@ mod tests {
             replace: replace.to_string(),
             literal,
             ignore_case,
+            word: false,
         };
         let apply = |e: ReplacePatternEntry, text: &str| {
             let p = e.to_pattern();
@@ -770,6 +1193,24 @@ mod tests {
             "DONE DONE"
         );
         assert_eq!(apply(entry("f(", "g(", true, true), "F(1)"), "g(1)");
+
+        let word = |find: &str, literal| ReplacePatternEntry {
+            word: true,
+            ..entry(find, "X", literal, false)
+        };
+        let text = "getUser getUserName $getUser _getUser";
+        assert_eq!(
+            apply(word("getUser", true), text),
+            "X getUserName $X _getUser"
+        );
+        assert_eq!(
+            apply(word("$getUser", true), text),
+            "getUser getUserName X _getUser"
+        );
+        assert_eq!(
+            apply(word("get(User|Id)", false), text),
+            "X getUserName $X _getUser"
+        );
     }
 
     #[test]
@@ -849,5 +1290,94 @@ mod tests {
     fn test_only_one_group_step_is_allowed() {
         let steps = vec!["group".to_string(), "group".to_string()];
         assert!(validate_steps("p", &steps).is_err());
+    }
+
+    fn preset(json: &str) -> Preset {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn test_inline_steps_carry_their_own_config() {
+        let p = preset(
+            r##"{"steps": [
+                {"use": "header", "text": "// A", "file_extensions": [".rs"]},
+                {"use": "header", "text": "# A", "file_extensions": [".py"]},
+                "clean"
+            ]}"##,
+        );
+        assert_eq!(p.steps, vec!["header", "header", "clean"]);
+        let specs = p.resolve("p").unwrap();
+        let texts: Vec<_> = specs
+            .iter()
+            .filter_map(|s| match s {
+                StepSpec::Header(c) => c.text.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["// A", "# A"]);
+    }
+
+    #[test]
+    fn test_inline_step_errors_name_the_problem() {
+        let err = |json: &str| {
+            serde_json::from_str::<Preset>(json)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(err(r#"{"steps": [{"text": "x"}]}"#).contains("\"use\""));
+        assert!(err(r#"{"steps": [{"use": "bogus"}]}"#).contains("unknown step 'bogus'"));
+        let unknown = err(r#"{"steps": [{"use": "clean", "typo": 1}]}"#);
+        assert!(unknown.contains("typo"), "got: {}", unknown);
+        assert!(err(r#"{"steps": [3]}"#).contains("a step is a name"));
+    }
+
+    #[test]
+    fn test_preset_defaults_fill_only_unset_fields() {
+        let p = preset(
+            r#"{"steps": ["clean", "endings", "todo", {"use": "indent", "recursive": true}],
+                "file_extensions": [".rs"], "recursive": false,
+                "endings": {"file_extensions": [".bat"]}}"#,
+        );
+        let specs = p.resolve("p").unwrap();
+        let StepSpec::Clean(clean) = &specs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            clean.file_extensions.as_deref(),
+            Some(&[".rs".to_string()][..])
+        );
+        let StepSpec::Endings(endings) = &specs[1] else {
+            panic!()
+        };
+        assert_eq!(
+            endings.file_extensions.as_deref(),
+            Some(&[".bat".to_string()][..])
+        );
+        let StepSpec::Todo(todo) = &specs[2] else {
+            panic!()
+        };
+        assert!(todo.file_names.is_none(), "todo selects by name");
+        assert!(!specs[0].recursive());
+        assert!(specs[3].recursive(), "the step's own setting wins");
+    }
+
+    #[test]
+    fn test_widen_for_include_keeps_explicit_extensions() {
+        let p = preset(
+            r#"{"steps": ["clean", "header"], "header": {"text": "x", "file_extensions": [".rs"]}}"#,
+        );
+        let mut specs = p.resolve("p").unwrap();
+        specs.iter_mut().for_each(StepSpec::widen_for_include);
+        let StepSpec::Clean(clean) = &specs[0] else {
+            panic!()
+        };
+        assert_eq!(clean.file_extensions.as_deref(), Some(&[][..]));
+        let StepSpec::Header(header) = &specs[1] else {
+            panic!()
+        };
+        assert_eq!(
+            header.file_extensions.as_deref(),
+            Some(&[".rs".to_string()][..])
+        );
     }
 }

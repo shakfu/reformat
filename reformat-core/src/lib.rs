@@ -16,6 +16,7 @@
 //! println!("Cleaned {} lines in {} files", lines, files);
 //! ```
 
+pub mod ascii;
 pub mod case;
 pub mod changes;
 pub mod combined;
@@ -33,10 +34,12 @@ pub mod replace;
 pub mod step;
 pub mod style;
 pub mod todo;
+pub mod undo;
 pub mod walk;
 pub mod whitespace;
 
 // Re-export commonly used types
+pub use ascii::{AsciiNormalizer, AsciiOptions};
 pub use case::CaseFormat;
 pub use changes::{Change, ChangeRecord};
 pub use combined::{CombinedOptions, CombinedProcessor, CombinedStats};
@@ -45,7 +48,7 @@ pub use converter::{CaseConverter, ConvertOptions};
 pub use emoji::{EmojiOptions, EmojiTransformer};
 pub use endings::{EndingsNormalizer, EndingsOptions, LineEnding};
 pub use group::{FileGrouper, GroupOptions, GroupResult, GroupStats};
-pub use header::{HeaderManager, HeaderOptions};
+pub use header::{CommentStyle, HeaderManager, HeaderOptions};
 pub use indent::{IndentNormalizer, IndentOptions, IndentStyle};
 pub use refs::{
     ApplyResult, FixRecord, ReferenceFix, ReferenceFixer, ReferenceScanner, ScanOptions,
@@ -54,9 +57,10 @@ pub use rename::{
     CaseTransform, FileRenamer, RenameOptions, RenameStats, SpaceReplace, TimestampFormat,
 };
 pub use replace::{ContentReplacer, ReplaceOptions, ReplacePattern};
-pub use step::{apply_to_bytes, ContentStep, FileTarget, RunReport, StepTotals};
+pub use step::{apply_to_bytes, ChangedFile, ContentStep, FileTarget, RunReport, StepTotals};
 pub use style::{FileStyle, StyleStep};
 pub use todo::{TodoFormatter, TodoOptions};
+pub use undo::{undo, UndoReport};
 pub use whitespace::{WhitespaceCleaner, WhitespaceOptions};
 
 // Re-export Result type

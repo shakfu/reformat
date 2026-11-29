@@ -21,6 +21,11 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 log.workspace = true
+schemars = { version = "1", optional = true }
+
+[features]
+# JSON Schema for reformat.json. The CLI enables it for `reformat schema`.
+schema = ["dep:schemars"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -10,7 +10,9 @@
 
 - [ ] Split `main.rs` (about 2100 lines) into `cli.rs`, `pipeline.rs` and `group_cmd.rs`. `run_group` takes 14 parameters. #cli
 
-- [ ] Adding a step means editing 4 hand-written lists: `step_recursive`, `widen_extensions_for_include`, `build_content_step` and `NEEDS_CLEAN_TREE`. Replace them with a step registry on `Preset`. #cli
+- [x] Adding a step means editing 4 hand-written lists: `step_recursive`, `widen_extensions_for_include`, `build_content_step` and `NEEDS_CLEAN_TREE`. Replace them with a step registry on `Preset`. #cli
+
+  - Done by `StepSpec` in `config.rs`. `build_content_step` remains, as an exhaustive `match`.
 
 - [ ] One "may write" check on the resolved path (not in `.git`, tracked, clean), called from `write_atomic` and the renamer. It would replace the per-command `NEEDS_CLEAN_TREE` list and the separate `.git` checks. Cost: git awareness moves into `reformat-core`, or the check is passed in as a callback. #safety
 

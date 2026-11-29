@@ -35,6 +35,14 @@ pub enum Change {
         /// New path (relative to base_dir)
         to: String,
     },
+    /// A directory was renamed, with everything in it. Reference scanning
+    /// ignores it: a bare directory name such as `utils` is an ordinary word.
+    DirectoryRenamed {
+        /// Original path (relative to base_dir)
+        from: String,
+        /// New path (relative to base_dir)
+        to: String,
+    },
     /// A file was renamed in place
     FileRenamed {
         /// Original filename
@@ -96,6 +104,68 @@ impl ChangeRecord {
         });
     }
 
+    /// Adds a directory rename change, stored with `/` separators
+    pub fn add_directory_renamed(&mut self, from: impl AsRef<Path>, to: impl AsRef<Path>) {
+        self.changes.push(Change::DirectoryRenamed {
+            from: to_slash(from),
+            to: to_slash(to),
+        });
+    }
+
+    /// Records a move of `from` to `to`, given as paths on disk. Each is
+    /// stored relative to `base_dir`, or absolute when outside it.
+    pub fn add_move(&mut self, from: &Path, to: &Path, is_dir: bool) {
+        let (from, to) = (self.relative(from), self.relative(to));
+        if is_dir {
+            self.add_directory_renamed(from, to);
+        } else {
+            self.add_file_moved(from, to);
+        }
+    }
+
+    /// Appends the changes of `other`, rebased from its `base_dir` to this
+    /// record's, so one record can hold the moves of several steps.
+    pub fn extend_rebased(&mut self, other: &ChangeRecord) {
+        let other_base = Path::new(&other.base_dir);
+        let rebase = |p: &str| to_slash(self.relative(&other_base.join(p)));
+        let rebased: Vec<Change> = other
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::DirectoryCreated { path } => {
+                    Change::DirectoryCreated { path: rebase(path) }
+                }
+                Change::FileMoved { from, to } => Change::FileMoved {
+                    from: rebase(from),
+                    to: rebase(to),
+                },
+                Change::DirectoryRenamed { from, to } => Change::DirectoryRenamed {
+                    from: rebase(from),
+                    to: rebase(to),
+                },
+                Change::FileRenamed {
+                    from,
+                    to,
+                    directory,
+                } => Change::FileRenamed {
+                    from: from.clone(),
+                    to: to.clone(),
+                    directory: rebase(directory),
+                },
+            })
+            .collect();
+        self.changes.extend(rebased);
+    }
+
+    /// `path` made absolute, then relative to `base_dir` if it is inside it.
+    fn relative(&self, path: &Path) -> std::path::PathBuf {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        match absolute.strip_prefix(&self.base_dir) {
+            Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
+            _ => absolute,
+        }
+    }
+
     /// Adds a file rename change, stored with `/` separators
     pub fn add_file_renamed(
         &mut self,
@@ -126,6 +196,17 @@ impl ChangeRecord {
             .iter()
             .filter_map(|c| match c {
                 Change::FileMoved { from, to } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Returns the directory renames
+    pub fn directory_renames(&self) -> Vec<(&str, &str)> {
+        self.changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::DirectoryRenamed { from, to } => Some((from.as_str(), to.as_str())),
                 _ => None,
             })
             .collect()
@@ -229,5 +310,31 @@ mod tests {
         let loaded = ChangeRecord::read_from_file(&file_path).unwrap();
         assert_eq!(loaded.operation, "group");
         assert_eq!(loaded.len(), 1);
+    }
+
+    #[test]
+    fn test_moves_are_relative_to_base_and_rebased() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let mut record = ChangeRecord::new("p", base);
+        record.add_move(&base.join("src/A.txt"), &base.join("src/a.txt"), false);
+        record.add_move(&base.join("Dir"), &base.join("dir"), true);
+        record.add_move(Path::new("/elsewhere/x"), Path::new("/elsewhere/y"), false);
+
+        let mut group = ChangeRecord::new("group", &base.join("t"));
+        group.add_directory_created("x");
+        group.add_file_moved("x_1.txt", "x/x_1.txt");
+        record.extend_rebased(&group);
+
+        assert_eq!(
+            record.file_moves(),
+            [
+                ("src/A.txt", "src/a.txt"),
+                ("/elsewhere/x", "/elsewhere/y"),
+                ("t/x_1.txt", "t/x/x_1.txt")
+            ]
+        );
+        assert_eq!(record.directory_renames(), [("Dir", "dir")]);
+        assert!(matches!(&record.changes[3], Change::DirectoryCreated { path } if path == "t/x"));
     }
 }

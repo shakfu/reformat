@@ -18,6 +18,8 @@ pub struct WhitespaceOptions {
     pub insert_final_newline: bool,
     /// Remove whitespace-only lines at the end of the file
     pub trim_trailing_blank_lines: bool,
+    /// Remove a UTF-8 byte-order mark at the start of the file
+    pub strip_bom: bool,
     /// File extensions to process; empty matches every file
     pub file_extensions: Vec<String>,
     /// Process directories recursively
@@ -33,6 +35,7 @@ impl Default for WhitespaceOptions {
             keep_markdown_breaks: true,
             insert_final_newline: false,
             trim_trailing_blank_lines: false,
+            strip_bom: false,
             file_extensions: vec![
                 ".py", ".pyx", ".pxd", ".pxi", ".c", ".h", ".cpp", ".hpp", ".rs", ".go", ".java",
                 ".js", ".ts", ".jsx", ".tsx", ".md", ".qmd", ".txt",
@@ -93,8 +96,15 @@ impl ContentStep for WhitespaceCleaner {
         )
     }
 
-    fn transform(&self, text: &str, file: &FileTarget) -> Option<(String, usize)> {
+    fn transform(&self, original: &str, file: &FileTarget) -> Option<(String, usize)> {
         let mut changed = 0;
+        let text = match original.strip_prefix('\u{FEFF}') {
+            Some(rest) if self.options.strip_bom => {
+                changed += 1;
+                rest
+            }
+            _ => original,
+        };
         let keep_breaks = self.options.keep_markdown_breaks
             && crate::step::matches_extension(&file.path, MARKDOWN_EXTENSIONS);
 
@@ -136,7 +146,7 @@ impl ContentStep for WhitespaceCleaner {
         }
 
         let output: String = lines.iter().flat_map(|(b, t, _)| [&**b, *t]).collect();
-        (output != text).then_some((output, changed))
+        (output != original).then_some((output, changed))
     }
 
     fn describe(&self, units: usize, dry_run: bool) -> String {
@@ -491,5 +501,25 @@ mod tests {
         assert!(cleaner.transform("a\u{a0}\n", &file).is_none());
         assert_eq!(cleaner.transform("a \t\n", &file).unwrap().0, "a\n");
         assert_eq!(cleaner.transform("a\n\u{c}\n", &file), None);
+    }
+
+    #[test]
+    fn test_strip_bom_only_when_asked() {
+        let file = FileTarget::file(Path::new("a.txt"));
+        let clean = |strip_bom| {
+            WhitespaceCleaner::new(WhitespaceOptions {
+                strip_bom,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            clean(true).transform("\u{FEFF}a \n", &file),
+            Some(("a\n".to_string(), 2))
+        );
+        assert_eq!(
+            clean(false).transform("\u{FEFF}a\n", &file),
+            None,
+            "a BOM is kept by default"
+        );
     }
 }

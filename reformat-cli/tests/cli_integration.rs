@@ -522,6 +522,7 @@ fn test_cli_rename_lowercase() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--to-lowercase"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -551,6 +552,7 @@ fn test_cli_rename_uppercase() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--to-uppercase"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -580,6 +582,7 @@ fn test_cli_rename_capitalize() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--to-capitalize"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -609,6 +612,7 @@ fn test_cli_rename_to_underscore() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--underscored"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -632,6 +636,7 @@ fn test_cli_rename_to_hyphen() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--hyphenated"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -655,6 +660,7 @@ fn test_cli_rename_add_prefix() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--add-prefix", "new_"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -678,6 +684,7 @@ fn test_cli_rename_rm_prefix() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--rm-prefix", "old_"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -701,6 +708,7 @@ fn test_cli_rename_add_suffix() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--add-suffix", "_backup"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -724,6 +732,7 @@ fn test_cli_rename_rm_suffix() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--rm-suffix", "_old"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -755,6 +764,7 @@ fn test_cli_rename_combined() {
             "_new",
         ])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -779,6 +789,7 @@ fn test_cli_rename_dry_run() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--to-lowercase", "--dry-run"])
         .arg(&test_file)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -814,6 +825,7 @@ fn test_cli_rename_recursive() {
     let output = Command::new(get_binary_path())
         .args(["rename_files", "--to-lowercase", "-r"])
         .arg(&test_dir)
+        .current_dir(&test_dir)
         .output()
         .expect("Failed to execute reformat rename");
 
@@ -2023,6 +2035,7 @@ fn test_rename_collision_exits_2() {
             .args(["rename_files", "--underscored", "--allow-dirty"])
             .args(extra)
             .arg(tmp.path())
+            .current_dir(tmp.path())
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{:?}", extra);

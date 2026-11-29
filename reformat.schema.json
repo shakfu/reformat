@@ -1,0 +1,1387 @@
+{
+  "$defs": {
+    "AsciiConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the ascii step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CleanConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the clean step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "insert_final_newline": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "remove_trailing": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "strip_bom": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "trim_trailing_blank_lines": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ConvertConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the convert step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "from_format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "glob": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "replace_prefix_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replace_prefix_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replace_suffix_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replace_suffix_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strip_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strip_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "word_filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EditorConfigConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the editorconfig step.",
+      "properties": {
+        "indent": {
+          "description": "Also rewrite indentation from `indent_style` and `tab_width`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EmojiConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the emojis step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "remove_other_emojis": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "replace_task_emojis": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EndingsConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the endings step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "style": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GroupConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the group step.",
+      "properties": {
+        "from_suffix": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "min_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "separator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strip_prefix": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HeaderConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the header step.",
+      "properties": {
+        "comment": {
+          "description": "`text` is the body only; each file gets it in its comment syntax.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "replace_existing": {
+          "description": "A regex: a leading comment block that matches it is replaced.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_year": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IndentConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the indent step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "style": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Preset": {
+      "additionalProperties": false,
+      "description": "A named preset defining an ordered list of transformation steps.",
+      "properties": {
+        "ascii": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AsciiConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clean": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "convert": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConvertConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editorconfig": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditorConfigConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "emojis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmojiConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndingsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exclude": {
+          "default": [],
+          "description": "Globs added to `--exclude` for every step.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file_extensions": {
+          "default": null,
+          "description": "Extensions for every step that leaves `file_extensions` unset.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "header": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "include": {
+          "default": [],
+          "description": "Globs added to `--include` for every step.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "indent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IndentConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recursive": {
+          "default": null,
+          "description": "Recursion for every step that leaves `recursive` unset.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rename": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenameConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplaceConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "description": "Ordered steps. A name takes its config from the field of that name; an\nobject `{\"use\": NAME, ...}` carries its own. Valid names: [`VALID_STEPS`].",
+          "items": {
+            "$ref": "#/$defs/StepEntry"
+          },
+          "type": "array"
+        },
+        "todo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TodoConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "type": "object"
+    },
+    "RenameConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the rename step.",
+      "properties": {
+        "add_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "add_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "case_transform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirs": {
+          "description": "Rename directories as well as files.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "file_extensions": {
+          "description": "Only rename files with these extensions. Applied by the caller that\nselects files; `RenameOptions` has no extension filter.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "include_symlinks": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "regex": {
+          "description": "Two entries: a regex matched against the whole name, and its\nreplacement. Applied before the other transforms.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "remove_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remove_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replace_prefix": {
+          "description": "Two entries: the prefix to match and its replacement.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "replace_suffix": {
+          "description": "Two entries: the suffix to match and its replacement.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "space_replace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timestamp": {
+          "description": "\"long\" (YYYYMMDD) or \"short\" (YYMMDD).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ReplaceConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the replace step.",
+      "properties": {
+        "file_extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "patterns": {
+          "items": {
+            "$ref": "#/$defs/ReplacePatternEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ReplacePatternEntry": {
+      "additionalProperties": false,
+      "description": "A single replace pattern in config.",
+      "properties": {
+        "find": {
+          "type": "string"
+        },
+        "ignore_case": {
+          "default": false,
+          "description": "Match regardless of case.",
+          "type": "boolean"
+        },
+        "literal": {
+          "default": false,
+          "description": "Match `find` as plain text and insert `replace` without `$` expansion.",
+          "type": "boolean"
+        },
+        "replace": {
+          "type": "string"
+        },
+        "word": {
+          "default": false,
+          "description": "Match whole words only: `getUser` does not match inside `getUserName`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "find",
+        "replace"
+      ],
+      "type": "object"
+    },
+    "StepEntry": {
+      "description": "A step name, or an object whose \"use\" names the step and whose other keys are its config",
+      "oneOf": [
+        {
+          "enum": [
+            "rename",
+            "emojis",
+            "clean",
+            "convert",
+            "group",
+            "endings",
+            "indent",
+            "replace",
+            "header",
+            "editorconfig",
+            "todo",
+            "ascii"
+          ],
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the rename step.",
+              "properties": {
+                "add_prefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "add_suffix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "case_transform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "dirs": {
+                  "description": "Rename directories as well as files.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "file_extensions": {
+                  "description": "Only rename files with these extensions. Applied by the caller that\nselects files; `RenameOptions` has no extension filter.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "include_symlinks": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "regex": {
+                  "description": "Two entries: a regex matched against the whole name, and its\nreplacement. Applied before the other transforms.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "remove_prefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "remove_suffix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "replace_prefix": {
+                  "description": "Two entries: the prefix to match and its replacement.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "replace_suffix": {
+                  "description": "Two entries: the suffix to match and its replacement.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "space_replace": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timestamp": {
+                  "description": "\"long\" (YYYYMMDD) or \"short\" (YYMMDD).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "rename"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the emojis step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "remove_other_emojis": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "replace_task_emojis": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "emojis"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the clean step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "insert_final_newline": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "remove_trailing": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "strip_bom": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "trim_trailing_blank_lines": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "clean"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the convert step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "from_format": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "glob": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "prefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "replace_prefix_from": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "replace_prefix_to": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "replace_suffix_from": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "replace_suffix_to": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "strip_prefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "strip_suffix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "suffix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "to_format": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "convert"
+                },
+                "word_filter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the group step.",
+              "properties": {
+                "from_suffix": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "min_count": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "separator": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "strip_prefix": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "group"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the endings step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "style": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "endings"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the indent step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "style": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "indent"
+                },
+                "width": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the replace step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "patterns": {
+                  "items": {
+                    "$ref": "#/$defs/ReplacePatternEntry"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "replace"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the header step.",
+              "properties": {
+                "comment": {
+                  "description": "`text` is the body only; each file gets it in its comment syntax.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "replace_existing": {
+                  "description": "A regex: a leading comment block that matches it is replaced.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "update_year": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "header"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the editorconfig step.",
+              "properties": {
+                "indent": {
+                  "description": "Also rewrite indentation from `indent_style` and `tab_width`.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "editorconfig"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the todo step.",
+              "properties": {
+                "default_priority": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "file_names": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "todo"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Configuration for the ascii step.",
+              "properties": {
+                "file_extensions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "recursive": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "use": {
+                  "const": "ascii"
+                }
+              },
+              "required": [
+                "use"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      ]
+    },
+    "TodoConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the todo step.",
+      "properties": {
+        "default_priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_names": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/Preset"
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "title": "reformat.json",
+  "type": "object"
+}

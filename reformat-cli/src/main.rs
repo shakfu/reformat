@@ -1,19 +1,22 @@
 mod config;
 mod dirty;
 mod editorconfig;
+mod gitfiles;
+mod output;
 mod select;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use log::{debug, info, warn};
 use logging_timer::time;
 use reformat_core::config::{
-    CleanConfig, ConvertConfig, EditorConfigConfig, EmojiConfig, EndingsConfig, GroupConfig,
-    HeaderConfig, IndentConfig, RenameConfig, ReplaceConfig, ReplacePatternEntry, TodoConfig,
+    AsciiConfig, CleanConfig, ConvertConfig, EditorConfigConfig, EmojiConfig, EndingsConfig,
+    GroupConfig, HeaderConfig, IndentConfig, RenameConfig, ReplaceConfig, ReplacePatternEntry,
+    StepSpec, TodoConfig,
 };
 use reformat_core::{
-    ContentStep, EmojiTransformer, EndingsNormalizer, FileGrouper, FileRenamer, FileTarget,
-    FixRecord, HeaderManager, IndentNormalizer, Preset, ReferenceFixer, ReferenceScanner,
-    ScanOptions, StyleStep, TodoFormatter, WhitespaceCleaner,
+    AsciiNormalizer, ChangeRecord, ContentStep, EmojiTransformer, EndingsNormalizer, FileGrouper,
+    FileRenamer, FileTarget, FixRecord, HeaderManager, IndentNormalizer, Preset, ReferenceFixer,
+    ReferenceScanner, ScanOptions, StyleStep, TodoFormatter, WhitespaceCleaner,
 };
 use simplelog::*;
 use std::fs;
@@ -43,9 +46,12 @@ use std::process::ExitCode;
                   - header: Insert or update file headers\n\
                   - editorconfig: Apply .editorconfig settings\n\
                   - todo: Restructure TODO.md into priority sections\n\
+                  - ascii: Replace typographic quotes, dashes and spaces with ASCII\n\
                   - init: Create an empty TODO.md\n\
-                  - apply_fixes: Apply reference fixes recorded by group\n\
-                  - presets: List the presets in reformat.json\n\
+                  - undo: Move back the files recorded in changes.json\n\
+                  - apply_fixes: Apply reference fixes recorded by group or rename_files\n\
+                  - presets: List and check the presets in reformat.json\n\
+                  - schema: Print the JSON Schema of reformat.json\n\
                   - completions, man: Print shell completions or the man page\n\n\
                   Exit status: 0 on success, 1 when --check finds files that would change, \
                   2 on error."
@@ -119,6 +125,11 @@ struct RunFlags {
     /// Print a unified diff of content changes; modify nothing
     #[arg(long)]
     diff: bool,
+
+    /// Report the result on stdout as JSON or as GitHub Actions annotations.
+    /// Log lines go to stderr
+    #[arg(long, value_enum, default_value_t, conflicts_with_all = ["diff", "stdin_filename"])]
+    format: output::Format,
 }
 
 impl RunFlags {
@@ -129,7 +140,7 @@ impl RunFlags {
     /// True when stdout carries data (content or a diff), so log lines must
     /// go to stderr.
     fn stdout_is_data(&self) -> bool {
-        self.stdin_filename.is_some() || self.diff
+        self.stdin_filename.is_some() || self.diff || self.format != output::Format::Text
     }
 
     fn prefix(&self) -> &'static str {
@@ -161,6 +172,16 @@ struct SelectArgs {
     /// such as node_modules and target
     #[arg(long = "no-ignore")]
     no_ignore: bool,
+
+    /// Process only the files staged in git. PATHs, if given, limit the list
+    #[arg(long, conflicts_with_all = ["changed", "stdin_filename"])]
+    staged: bool,
+
+    /// Process only files that differ from REF [default: HEAD], and untracked
+    /// files. PATHs, if given, limit the list
+    #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD",
+          require_equals = true, conflicts_with = "stdin_filename")]
+    changed: Option<String>,
 }
 
 impl SelectArgs {
@@ -172,13 +193,29 @@ impl SelectArgs {
             no_ignore: self.no_ignore,
         }
     }
+
+    fn lists_from_git(&self) -> bool {
+        self.staged || self.changed.is_some()
+    }
+
+    /// `paths`, or with `--staged` or `--changed` the files git lists under them.
+    fn paths(&self, paths: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+        if !self.lists_from_git() {
+            return Ok(paths.to_vec());
+        }
+        let files = gitfiles::list(self.staged, self.changed.as_deref(), paths, self.hidden)?;
+        if files.is_empty() {
+            info!("git lists no files to process");
+        }
+        Ok(files)
+    }
 }
 
 /// Arguments shared by the commands that rewrite file contents.
 #[derive(Args, Debug)]
 struct Common {
     /// Files or directories to process
-    #[arg(value_name = "PATH", required_unless_present = "stdin_filename")]
+    #[arg(value_name = "PATH", required_unless_present_any = ["stdin_filename", "staged", "changed"])]
     paths: Vec<PathBuf>,
 
     /// File extensions to process (repeatable; the leading dot is optional)
@@ -329,6 +366,10 @@ enum Commands {
         /// Remove blank lines at the end of each file
         #[arg(long = "trim-blank-lines")]
         trim_blank_lines: bool,
+
+        /// Remove a UTF-8 byte-order mark at the start of each file
+        #[arg(long = "strip-bom")]
+        strip_bom: bool,
     },
 
     /// Remove or replace emojis with text alternatives
@@ -420,6 +461,33 @@ enum Commands {
         /// Add timestamp prefix in YYMMDD format (e.g., 250915_)
         #[arg(long = "timestamp-short")]
         timestamp_short: bool,
+
+        /// Rename with a regex matched against the whole name, before the
+        /// other transforms. $1 refers to a capture group
+        #[arg(long = "regex", num_args = 2, value_names = ["FIND", "REPLACE"])]
+        regex: Option<Vec<String>>,
+
+        /// Rename directories as well as files. References to them are not
+        /// scanned: a bare directory name is an ordinary word
+        #[arg(long)]
+        dirs: bool,
+
+        /// Where to record the renames [default: ./changes.json]
+        #[arg(long = "changes-file", conflicts_with = "no_record")]
+        changes_file: Option<PathBuf>,
+
+        /// Write no changes.json. The renames cannot then be undone with `undo`
+        #[arg(long = "no-record")]
+        no_record: bool,
+
+        /// Directory to scan for references to the renamed files (repeatable).
+        /// Proposed fixes go to --fixes-file; apply them with apply_fixes
+        #[arg(long = "scope", value_name = "DIR")]
+        scope: Vec<PathBuf>,
+
+        /// Where to write proposed reference fixes [default: ./fixes.json]
+        #[arg(long = "fixes-file", requires = "scope")]
+        fixes_file: Option<PathBuf>,
     },
 
     /// Group files by common prefix into subdirectories
@@ -534,6 +602,10 @@ enum Commands {
         /// Match regardless of case
         #[arg(short = 'i', long = "ignore-case")]
         ignore_case: bool,
+
+        /// Match whole words only, so renaming getUser leaves getUserName alone
+        #[arg(long)]
+        word: bool,
     },
 
     /// Insert or update file headers (license, copyright, etc.)
@@ -551,9 +623,19 @@ enum Commands {
         /// Replace {year} in header text with the current year
         #[arg(long = "update-year")]
         update_year: bool,
+
+        /// TEXT is the body only: write it in each file's comment syntax, and
+        /// skip files whose syntax is unknown. Without -e, any such file
+        #[arg(long)]
+        comment: bool,
+
+        /// Replace a comment block at the top of a file that matches REGEX,
+        /// such as an older licence, instead of adding a second header
+        #[arg(long = "replace-existing", value_name = "REGEX")]
+        replace_existing: Option<String>,
     },
 
-    /// Apply .editorconfig: trim_trailing_whitespace, insert_final_newline, end_of_line
+    /// Apply .editorconfig: trim_trailing_whitespace, insert_final_newline, end_of_line, charset
     Editorconfig {
         #[command(flatten)]
         common: Common,
@@ -580,8 +662,22 @@ enum Commands {
         default_priority: String,
     },
 
-    /// List the presets in reformat.json and their steps
+    /// Replace curly quotes, dashes, ellipses and special spaces with ASCII,
+    /// and remove invisible characters such as zero-width spaces
+    Ascii {
+        #[command(flatten)]
+        common: Common,
+
+        #[command(flatten)]
+        recursion: Recursion,
+    },
+
+    /// List the presets in reformat.json and their steps, and check each
+    /// preset's config. Exits 2 if any is invalid
     Presets,
+
+    /// Print the JSON Schema of reformat.json
+    Schema,
 
     /// Print a shell completion script to stdout
     Completions {
@@ -608,6 +704,16 @@ enum Commands {
         todo: bool,
 
         /// Report what would be created, create nothing
+        #[arg(short = 'd', long = "dry-run")]
+        dry_run: bool,
+    },
+
+    /// Move back the files recorded in a changes file, then delete it
+    Undo {
+        /// The changes file written by rename_files, group or a pipeline
+        changes_file: PathBuf,
+
+        /// Show what would move back, move nothing
         #[arg(short = 'd', long = "dry-run")]
         dry_run: bool,
     },
@@ -735,6 +841,10 @@ struct Execution {
     errors: Vec<String>,
     /// Files that at least one content step read.
     examined: usize,
+    /// Every move the run made, in order.
+    moves: ChangeRecord,
+    /// Every file a content step changed.
+    changed: Vec<output::Changed>,
 }
 
 /// The paths, flags and file selection a command runs with.
@@ -743,144 +853,63 @@ struct Invocation<'a> {
     flags: &'a RunFlags,
     select: &'a SelectArgs,
     allow_dirty: bool,
+    /// Where moves are recorded [default: ./changes.json].
+    changes_file: Option<PathBuf>,
+    /// Whether moves are written to `changes_file` at all.
+    record: bool,
 }
 
-/// Steps whose changes need review, so they refuse uncommitted work.
-const NEEDS_CLEAN_TREE: &[&str] = &["rename", "group", "convert", "replace", "todo"];
-
-/// Steps that change paths rather than contents run on their own.
-fn is_content_step(step: &str) -> bool {
-    !matches!(step, "rename" | "group")
-}
-
-/// The `recursive` setting a step's config resolves to. Every step defaults
-/// to recursive when its config leaves it unset.
-fn step_recursive(preset: &Preset, step: &str) -> bool {
-    match step {
-        "rename" => preset.rename.as_ref().and_then(|c| c.recursive),
-        "emojis" => preset.emojis.as_ref().and_then(|c| c.recursive),
-        "clean" => preset.clean.as_ref().and_then(|c| c.recursive),
-        "convert" => preset.convert.as_ref().and_then(|c| c.recursive),
-        "endings" => preset.endings.as_ref().and_then(|c| c.recursive),
-        "indent" => preset.indent.as_ref().and_then(|c| c.recursive),
-        "replace" => preset.replace.as_ref().and_then(|c| c.recursive),
-        "header" => preset.header.as_ref().and_then(|c| c.recursive),
-        "editorconfig" => preset.editorconfig.as_ref().and_then(|c| c.recursive),
-        "todo" => preset.todo.as_ref().and_then(|c| c.recursive),
-        _ => None,
-    }
-    .unwrap_or(true)
-}
-
-/// With `--include` and no explicit extensions, a step matches any extension:
-/// the globs do the selecting, so `--include Makefile` can reach `Makefile`.
-fn widen_extensions_for_include(preset: &mut Preset) {
-    fn widen(extensions: &mut Option<Vec<String>>) {
-        extensions.get_or_insert_with(Vec::new);
-    }
-    let p = preset;
-    widen(
-        &mut p
-            .emojis
-            .get_or_insert_with(Default::default)
-            .file_extensions,
-    );
-    widen(&mut p.clean.get_or_insert_with(Default::default).file_extensions);
-    widen(
-        &mut p
-            .endings
-            .get_or_insert_with(Default::default)
-            .file_extensions,
-    );
-    widen(
-        &mut p
-            .indent
-            .get_or_insert_with(Default::default)
-            .file_extensions,
-    );
-    widen(
-        &mut p
-            .rename
-            .get_or_insert_with(Default::default)
-            .file_extensions,
-    );
-    if let Some(c) = p.convert.as_mut() {
-        widen(&mut c.file_extensions);
-    }
-    if let Some(c) = p.replace.as_mut() {
-        widen(&mut c.file_extensions);
-    }
-    if let Some(c) = p.header.as_mut() {
-        widen(&mut c.file_extensions);
-    }
-    widen(&mut p.todo.get_or_insert_with(Default::default).file_names);
-}
-
-/// Builds the content step `step` from its config.
+/// Builds the content step `spec` describes.
 fn build_content_step(
-    preset: &Preset,
-    step: &str,
+    spec: &StepSpec,
     dry_run: bool,
     label: &str,
 ) -> anyhow::Result<Box<dyn ContentStep>> {
-    let missing = |what: &str| {
-        anyhow::anyhow!(
-            "{}: '{}' step requires a [{}] config with {}",
-            label,
-            step,
-            step,
-            what
-        )
-    };
-
-    Ok(match step {
-        "emojis" => {
-            let cfg = preset.emojis.clone().unwrap_or_default();
-            Box::new(EmojiTransformer::new(cfg.to_options(dry_run)))
-        }
-        "clean" => {
-            let cfg = preset.clean.clone().unwrap_or_default();
-            Box::new(WhitespaceCleaner::new(cfg.to_options(dry_run)))
-        }
-        "convert" => {
-            let cfg = preset
-                .convert
-                .clone()
-                .ok_or_else(|| missing("from_format and to_format"))?;
-            Box::new(cfg.to_converter(dry_run)?)
-        }
-        "endings" => {
-            let cfg = preset.endings.clone().unwrap_or_default();
-            Box::new(EndingsNormalizer::new(cfg.to_options(dry_run)?))
-        }
-        "indent" => {
-            let cfg = preset.indent.clone().unwrap_or_default();
-            Box::new(IndentNormalizer::new(cfg.to_options(dry_run)?))
-        }
-        "replace" => {
-            let cfg = preset.replace.clone().ok_or_else(|| missing("patterns"))?;
-            Box::new(reformat_core::ContentReplacer::new(
+    let built = || -> anyhow::Result<Box<dyn ContentStep>> {
+        let step: Box<dyn ContentStep> = match spec {
+            StepSpec::Emojis(cfg) => Box::new(EmojiTransformer::new(cfg.to_options(dry_run))),
+            StepSpec::Clean(cfg) => Box::new(WhitespaceCleaner::new(cfg.to_options(dry_run))),
+            StepSpec::Convert(cfg) => Box::new(cfg.to_converter(dry_run)?),
+            StepSpec::Endings(cfg) => Box::new(EndingsNormalizer::new(cfg.to_options(dry_run)?)),
+            StepSpec::Indent(cfg) => Box::new(IndentNormalizer::new(cfg.to_options(dry_run)?)),
+            StepSpec::Replace(cfg) => Box::new(reformat_core::ContentReplacer::new(
                 cfg.to_options(dry_run)?,
-            )?)
-        }
-        "header" => {
-            let cfg = preset.header.clone().ok_or_else(|| missing("text"))?;
-            Box::new(HeaderManager::new(cfg.to_options(dry_run)?)?)
-        }
-        "editorconfig" => {
-            let cfg: EditorConfigConfig = preset.editorconfig.clone().unwrap_or_default();
-            let indent = cfg.indent.unwrap_or(false);
-            Box::new(StyleStep::new(
-                move |path: &Path| editorconfig::style_of(path, indent),
-                cfg.recursive.unwrap_or(true),
-            ))
-        }
-        "todo" => {
-            let cfg = preset.todo.clone().unwrap_or_default();
-            Box::new(TodoFormatter::new(cfg.to_options(dry_run))?)
-        }
-        _ => unreachable!("step validation should have caught this"),
-    })
+            )?),
+            StepSpec::Header(cfg) => Box::new(HeaderManager::new(cfg.to_options(dry_run)?)?),
+            StepSpec::Editorconfig(cfg) => {
+                let indent = cfg.indent.unwrap_or(false);
+                Box::new(StyleStep::new(
+                    move |path: &Path| editorconfig::style_of(path, indent),
+                    cfg.recursive.unwrap_or(true),
+                ))
+            }
+            StepSpec::Todo(cfg) => Box::new(TodoFormatter::new(cfg.to_options(dry_run))?),
+            StepSpec::Ascii(cfg) => Box::new(AsciiNormalizer::new(cfg.to_options(dry_run))),
+            StepSpec::Rename(_) | StepSpec::Group(_) => {
+                unreachable!("rename and group are not content steps")
+            }
+        };
+        Ok(step)
+    };
+    built().map_err(|e| anyhow::anyhow!("{}: {}", label, e))
+}
+
+/// The steps of `preset`, with `--include` and the preset's own globs
+/// widening every step that names no extensions, and the selection they run
+/// with.
+fn resolve_steps(
+    label: &str,
+    preset: &Preset,
+    select: &SelectArgs,
+) -> anyhow::Result<(Vec<StepSpec>, select::Selection)> {
+    let mut specs = preset.resolve(label)?;
+    let mut selection = select.selection();
+    selection.include.extend(preset.include.iter().cloned());
+    selection.exclude.extend(preset.exclude.iter().cloned());
+    if !selection.include.is_empty() {
+        specs.iter_mut().for_each(StepSpec::widen_for_include);
+    }
+    Ok((specs, selection))
 }
 
 /// Writes data (content, a diff, completions) to stdout.
@@ -914,19 +943,19 @@ fn print_diff(path: &Path, before: &[u8], after: &[u8]) -> io::Result<()> {
 
 /// Checks everything that can fail before the first step writes, so a bad
 /// config or argument cannot leave a pipeline half applied. Returns where
-/// `group` will record its moves, if it will.
+/// the run will record its moves, if it writes and can move files.
 fn preflight(
     label: &str,
-    preset: &Preset,
+    specs: &[StepSpec],
+    selection: &select::Selection,
     inv: &Invocation,
     dry_run: bool,
 ) -> anyhow::Result<Option<PathBuf>> {
-    inv.select.selection().validate()?;
-    let steps = &preset.steps;
+    selection.validate()?;
     // A rename changes the paths later steps would be given. A directory
     // keeps its name, so only a file named directly is affected.
-    if let Some(pos) = steps.iter().position(|s| s == "rename") {
-        if pos + 1 < steps.len() {
+    if let Some(pos) = specs.iter().position(|s| matches!(s, StepSpec::Rename(_))) {
+        if pos + 1 < specs.len() {
             if let Some(file) = inv.paths.iter().find(|p| !p.is_dir()) {
                 anyhow::bail!(
                     "{}: steps after rename cannot follow a file named directly ('{}'). \
@@ -937,39 +966,31 @@ fn preflight(
             }
         }
     }
-    for step in steps {
-        match step.as_str() {
-            "rename" => {
-                preset
-                    .rename
-                    .clone()
-                    .unwrap_or_default()
-                    .to_options(dry_run)?;
+    for spec in specs {
+        match spec {
+            StepSpec::Rename(cfg) => {
+                cfg.to_options(dry_run)?;
             }
-            "group" => {
-                preset
-                    .group
-                    .clone()
-                    .unwrap_or_default()
-                    .to_options(dry_run)?;
+            StepSpec::Group(cfg) => {
+                cfg.to_options(dry_run)?;
             }
-            name => {
-                build_content_step(preset, name, dry_run, label)?;
+            _ => {
+                build_content_step(spec, dry_run, label)?;
             }
         }
     }
-    if !steps.iter().any(|s| s == "group") {
-        return Ok(None);
-    }
-    if !matches!(inv.paths, [path] if path.is_dir()) {
+    if specs.iter().any(|s| matches!(s, StepSpec::Group(_)))
+        && !matches!(inv.paths, [path] if path.is_dir())
+    {
         anyhow::bail!(
             "{}: the group step takes exactly one directory, got {} path(s)",
             label,
             inv.paths.len()
         );
     }
-    (!dry_run)
-        .then(|| resolve_record_path(None, "changes.json"))
+    let moves = specs.iter().any(|s| !s.is_content());
+    (moves && !dry_run && inv.record)
+        .then(|| resolve_record_path(inv.changes_file.clone(), "changes.json"))
         .transpose()
 }
 
@@ -980,42 +1001,45 @@ fn preflight(
 /// run on their own, since they change paths.
 #[time("debug")]
 fn execute(label: &str, preset: &Preset, inv: &Invocation) -> anyhow::Result<Execution> {
-    reformat_core::config::validate_steps(label, &preset.steps)?;
+    let (specs, selection) = resolve_steps(label, preset, inv.select)?;
     for path in inv.paths {
         if std::fs::symlink_metadata(path).is_err() {
             anyhow::bail!("path '{}' does not exist", path.display());
         }
     }
-    if inv.flags.writes()
-        && preset
-            .steps
-            .iter()
-            .any(|step| NEEDS_CLEAN_TREE.contains(&step.as_str()))
-    {
+    if inv.flags.writes() && specs.iter().any(StepSpec::needs_clean_tree) {
         dirty::ensure_clean(label, inv.paths, inv.select.no_ignore, inv.allow_dirty)?;
     }
 
-    let mut preset = preset.clone();
-    if !inv.select.include.is_empty() {
-        widen_extensions_for_include(&mut preset);
-    }
-    let selection = inv.select.selection();
     let dry_run = !inv.flags.writes();
-    let group_record = preflight(label, &preset, inv, dry_run)?;
+    let record_path = preflight(label, &specs, &selection, inv, dry_run)?;
     let mut exec = Execution {
         outcomes: Vec::new(),
         errors: Vec::new(),
         examined: 0,
+        moves: ChangeRecord::new(label, &std::path::absolute(".")?),
+        changed: Vec::new(),
+    };
+    // Written after each step that moves files, so a later failure cannot
+    // lose the record of moves already made.
+    let save = |moves: &ChangeRecord| -> anyhow::Result<()> {
+        match &record_path {
+            Some(path) if !moves.is_empty() => save_changes(moves, path),
+            _ => Ok(()),
+        }
     };
 
-    let steps = &preset.steps;
     let mut i = 0;
-    while i < steps.len() {
-        let step = steps[i].as_str();
-        debug!("Executing step [{}/{}]: {}", i + 1, steps.len(), step);
+    while i < specs.len() {
+        let spec = &specs[i];
+        debug!(
+            "Executing step [{}/{}]: {}",
+            i + 1,
+            specs.len(),
+            spec.name()
+        );
 
-        if step == "rename" {
-            let cfg = preset.rename.clone().unwrap_or_default();
+        if let StepSpec::Rename(cfg) = spec {
             let options = cfg.to_options(dry_run)?;
             let extensions = cfg.file_extensions.clone().unwrap_or_default();
             let (found, walk_errors) = select::discover(
@@ -1025,65 +1049,89 @@ fn execute(label: &str, preset: &Preset, inv: &Invocation) -> anyhow::Result<Exe
                 options.include_symlinks,
             )?;
             exec.errors.extend(walk_errors);
-            let files = found
+            let mut files: Vec<(PathBuf, bool)> = found
                 .into_iter()
                 .filter(|f| reformat_core::step::matches_extension(&f.target.path, &extensions))
                 .map(|f| (f.target.path, f.is_symlink))
                 .collect();
+            if options.dirs {
+                let (dirs, walk_errors) =
+                    select::discover_dirs(inv.paths, &selection, options.recursive)?;
+                exec.errors.extend(walk_errors);
+                files.extend(dirs.into_iter().map(|d| (d, false)));
+            }
             let stats = FileRenamer::new(options).rename_paths(files);
             exec.errors.extend(stats.errors.iter().cloned());
+            for (from, to) in &stats.renames {
+                exec.moves.add_move(from, to, to.is_dir());
+            }
+            save(&exec.moves)?;
             exec.outcomes
-                .push((step.to_string(), StepOutcome::Renamed(stats)));
+                .push((spec.name().to_string(), StepOutcome::Renamed(stats)));
             i += 1;
             continue;
         }
 
-        if step == "group" {
+        if let StepSpec::Group(cfg) = spec {
             let path = &inv.paths[0];
-            let cfg = preset.group.clone().unwrap_or_default();
-            let changes_path = group_record.clone();
             let options = cfg.to_options(dry_run)?;
             let recursive = options.recursive;
             let result = group_selected(FileGrouper::new(options), path, recursive)?
                 .process_with_changes(path)?;
             exec.errors.extend(result.stats.errors.iter().cloned());
-            if let Some(changes_path) = changes_path.filter(|_| !result.changes.is_empty()) {
-                save_changes(&result.changes, &changes_path)?;
-                info!("Changes recorded to: {}", changes_path.display());
-            }
+            exec.moves.extend_rebased(&result.changes);
+            save(&exec.moves)?;
             exec.outcomes
-                .push((step.to_string(), StepOutcome::Grouped(result.stats)));
+                .push((spec.name().to_string(), StepOutcome::Grouped(result.stats)));
             i += 1;
             continue;
         }
 
-        let end = (i..steps.len())
-            .find(|&j| !is_content_step(&steps[j]))
-            .unwrap_or(steps.len());
-        let names = &steps[i..end];
+        let end = (i..specs.len())
+            .find(|&j| !specs[j].is_content())
+            .unwrap_or(specs.len());
+        let segment = &specs[i..end];
 
-        let built = names
+        let built = segment
             .iter()
-            .map(|name| build_content_step(&preset, name, dry_run, label))
+            .map(|spec| build_content_step(spec, dry_run, label))
             .collect::<anyhow::Result<Vec<_>>>()?;
         let refs: Vec<&dyn ContentStep> = built.iter().map(|b| b.as_ref()).collect();
 
-        let recursive = names.iter().any(|name| step_recursive(&preset, name));
+        let recursive = segment.iter().any(StepSpec::recursive);
         let (found, walk_errors) = select::discover(inv.paths, &selection, recursive, false)?;
         exec.errors.extend(walk_errors);
         let files: Vec<FileTarget> = found.into_iter().map(|f| f.target).collect();
-        warn_unprocessed(&files, &refs);
+        // Files git listed were not named by the user.
+        if !inv.select.lists_from_git() {
+            warn_unprocessed(&files, &refs);
+        }
 
         let show_diff = inv.flags.diff;
         let mut diff_error = None;
+        let mut lines = Vec::new();
         let report =
             reformat_core::step::run_content_steps(&refs, files, dry_run, &mut |file, a, b| {
                 if show_diff && diff_error.is_none() {
                     diff_error = print_diff(&file.path, a, b).err();
                 }
+                lines.push(output::first_changed_line(a, b));
             });
         if let Some(e) = diff_error {
             return Err(e.into());
+        }
+        for (file, line) in report.changed.iter().zip(lines) {
+            exec.changed.push(output::Changed {
+                path: file.path.clone(),
+                steps: report
+                    .steps
+                    .iter()
+                    .zip(&file.units)
+                    .filter(|(_, &n)| n > 0)
+                    .map(|(totals, &n)| (totals.name.to_string(), n))
+                    .collect(),
+                line,
+            });
         }
 
         for totals in report.steps {
@@ -1101,6 +1149,13 @@ fn execute(label: &str, preset: &Preset, inv: &Invocation) -> anyhow::Result<Exe
         i = end;
     }
 
+    if let Some(path) = record_path.filter(|_| !exec.moves.is_empty()) {
+        info!(
+            "Moves recorded to: {}. Reverse them with: reformat undo {}",
+            path.display(),
+            path.display()
+        );
+    }
     Ok(exec)
 }
 
@@ -1125,6 +1180,16 @@ fn warn_unprocessed(files: &[FileTarget], steps: &[&dyn ContentStep]) {
 /// Converts an execution into the process outcome: an error if any file
 /// failed, otherwise whether `--check` found changes.
 fn finish(exec: &Execution, flags: &RunFlags) -> anyhow::Result<bool> {
+    if let Some(report) = output::render(
+        flags.format,
+        flags.writes(),
+        &exec.changed,
+        &exec.moves,
+        &exec.errors,
+        exec.examined,
+    ) {
+        write_stdout(report.as_bytes())?;
+    }
     if !exec.errors.is_empty() {
         anyhow::bail!("{} file(s) could not be processed", exec.errors.len());
     }
@@ -1145,16 +1210,32 @@ fn run_single_step(
     summary: impl Fn(&StepOutcome) -> String,
     empty: &str,
 ) -> anyhow::Result<bool> {
+    let paths = common.select.paths(&common.paths)?;
     let inv = Invocation {
-        paths: &common.paths,
+        paths: &paths,
         flags: &common.run,
         select: &common.select,
         allow_dirty,
+        changes_file: None,
+        record: true,
     };
-    if let Some(name) = &common.run.stdin_filename {
-        return run_stdin(step, &preset, name, &inv);
+    run_single(step, &preset, &inv, summary, empty, |_| Ok(()))
+}
+
+/// As [`run_single_step`], with `after` run on the result before the exit
+/// status is decided.
+fn run_single(
+    step: &str,
+    preset: &Preset,
+    inv: &Invocation,
+    summary: impl Fn(&StepOutcome) -> String,
+    empty: &str,
+    after: impl FnOnce(&Execution) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    if let Some(name) = &inv.flags.stdin_filename {
+        return run_stdin(step, preset, name, inv);
     }
-    let exec = execute(step, &preset, &inv)?;
+    let exec = execute(step, preset, inv)?;
     let (_, outcome) = &exec.outcomes[0];
 
     if let StepOutcome::Renamed(ref stats) = outcome {
@@ -1167,7 +1248,7 @@ fn run_single_step(
     }
 
     if outcome.files() > 0 {
-        info!("{}{}", common.run.prefix(), summary(outcome));
+        info!("{}{}", inv.flags.prefix(), summary(outcome));
     } else if !exec.errors.is_empty() {
         // The error from `finish` is the summary: "nothing needed" would be false.
     } else if matches!(outcome, StepOutcome::Counted { .. }) {
@@ -1175,7 +1256,63 @@ fn run_single_step(
     } else {
         info!("{}", empty);
     }
-    finish(&exec, &common.run)
+    after(&exec)?;
+    finish(&exec, inv.flags)
+}
+
+/// Scans `scope` for references to the files `moves` renamed, and writes the
+/// proposed fixes to `fixes_path` for `apply_fixes`.
+fn scan_references(
+    moves: &ChangeRecord,
+    scope: &[PathBuf],
+    changes_path: &Path,
+    fixes_path: &Path,
+) -> anyhow::Result<()> {
+    let options = ScanOptions {
+        skip_files: vec![changes_path.to_path_buf(), fixes_path.to_path_buf()],
+        ..Default::default()
+    };
+    let fixes = ReferenceScanner::from_change_record(moves, options)?.scan(scope)?;
+    if fixes.is_empty() {
+        info!("No references to the renamed files found.");
+        return Ok(());
+    }
+    fixes.write_to_file(fixes_path)?;
+    info!(
+        "Found {} reference(s). Review {}, then apply with: reformat apply_fixes {}",
+        fixes.len(),
+        fixes_path.display(),
+        fixes_path.display()
+    );
+    Ok(())
+}
+
+/// Moves back what `changes_file` records, and deletes it once every entry
+/// is undone.
+fn run_undo(changes_file: &Path, dry_run: bool) -> anyhow::Result<bool> {
+    let record = ChangeRecord::read_from_file(changes_file)
+        .map_err(|e| anyhow::anyhow!("failed to read '{}': {}", changes_file.display(), e))?;
+    let report = reformat_core::undo(&record, dry_run)?;
+    let prefix = if dry_run { "[DRY-RUN] " } else { "" };
+    info!(
+        "{}Moved back {} entry(ies); removed {} directory(ies); {} already undone.",
+        prefix, report.moved_back, report.dirs_removed, report.already_undone
+    );
+    if !report.errors.is_empty() {
+        for e in &report.errors {
+            log::error!("  {}", e);
+        }
+        anyhow::bail!(
+            "{} entry(ies) could not be undone; {} is kept. Rerun undo once they are fixed.",
+            report.errors.len(),
+            changes_file.display()
+        );
+    }
+    if !dry_run {
+        fs::remove_file(changes_file)?;
+        info!("Removed {}", changes_file.display());
+    }
+    Ok(false)
 }
 
 /// The counts of a content step's outcome.
@@ -1188,7 +1325,7 @@ fn counted(outcome: &StepOutcome) -> (usize, usize) {
 
 fn preset_of(step: &str) -> Preset {
     Preset {
-        steps: vec![step.to_string()],
+        steps: vec![step.into()],
         ..Default::default()
     }
 }
@@ -1280,11 +1417,41 @@ fn run_list_presets(config_file: Option<&Path>) -> anyhow::Result<bool> {
     let mut names: Vec<&String> = config.keys().collect();
     names.sort();
     let mut text = format!("{}:\n", path.display());
+    let mut invalid = 0;
     for name in names {
-        text.push_str(&format!("  {}: {}\n", name, config[name].steps.join(", ")));
+        let preset = &config[name];
+        text.push_str(&format!("  {}: {}\n", name, preset.step_names().join(", ")));
+        if let Err(e) = check_preset(name, preset) {
+            invalid += 1;
+            text.push_str(&format!("    invalid: {:#}\n", e));
+        }
     }
     write_stdout(text.as_bytes())?;
+    if invalid > 0 {
+        anyhow::bail!("{} preset(s) are invalid", invalid);
+    }
     Ok(false)
+}
+
+/// Fails if `preset` could not run: an unknown step, a bad config value, a
+/// regex or glob that does not compile.
+fn check_preset(name: &str, preset: &Preset) -> anyhow::Result<()> {
+    let (specs, selection) = resolve_steps(name, preset, &SelectArgs::default())?;
+    selection.validate()?;
+    for spec in &specs {
+        match spec {
+            StepSpec::Rename(cfg) => {
+                cfg.to_options(true)?;
+            }
+            StepSpec::Group(cfg) => {
+                cfg.to_options(true)?;
+            }
+            _ => {
+                build_content_step(spec, true, name)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[time("debug")]
@@ -1318,7 +1485,7 @@ fn run_job(job_source: &str, inv: &Invocation) -> anyhow::Result<bool> {
 #[time("debug")]
 fn run_default(recursive: bool, inv: &Invocation) -> anyhow::Result<bool> {
     let preset = Preset {
-        steps: vec!["emojis".to_string(), "clean".to_string()],
+        steps: vec!["emojis".into(), "clean".into()],
         emojis: Some(EmojiConfig {
             recursive: Some(recursive),
             ..Default::default()
@@ -1835,7 +2002,8 @@ impl Commands {
             | Commands::Replace { common, .. }
             | Commands::Header { common, .. }
             | Commands::Editorconfig { common, .. }
-            | Commands::Todo { common, .. } => Some(common),
+            | Commands::Todo { common, .. }
+            | Commands::Ascii { common, .. } => Some(common),
             _ => None,
         }
     }
@@ -1848,31 +2016,26 @@ impl Commands {
 /// print nothing; `--check` still sets the exit status. Content that `name`
 /// does not select, or that no step accepts, is written back unchanged.
 fn run_stdin(label: &str, preset: &Preset, name: &Path, inv: &Invocation) -> anyhow::Result<bool> {
-    reformat_core::config::validate_steps(label, &preset.steps)?;
-    if let Some(step) = preset.steps.iter().find(|s| !is_content_step(s)) {
+    let (specs, selection) = resolve_steps(label, preset, inv.select)?;
+    if let Some(spec) = specs.iter().find(|s| !s.is_content()) {
         anyhow::bail!(
             "{}: the {} step renames or moves files, so it cannot read stdin",
             label,
-            step
+            spec.name()
         );
     }
 
-    let mut preset = preset.clone();
-    if !inv.select.include.is_empty() {
-        widen_extensions_for_include(&mut preset);
-    }
     let dry_run = !inv.flags.writes();
-    let built = preset
-        .steps
+    let built = specs
         .iter()
-        .map(|step| build_content_step(&preset, step, dry_run, label))
+        .map(|spec| build_content_step(spec, dry_run, label))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let refs: Vec<&dyn ContentStep> = built.iter().map(|b| b.as_ref()).collect();
 
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
 
-    let output = if select::named_file_selected(name, &inv.select.selection())? {
+    let output = if select::named_file_selected(name, &selection)? {
         reformat_core::apply_to_bytes(&refs, &FileTarget::file(name), &input, dry_run).0
     } else {
         input.clone()
@@ -1894,14 +2057,18 @@ fn run_stdin(label: &str, preset: &Preset, name: &Path, inv: &Invocation) -> any
 
 fn run(cli: Cli) -> anyhow::Result<bool> {
     let Some(command) = cli.command else {
-        if cli.paths.is_empty() && cli.run.stdin_filename.is_none() {
+        if cli.paths.is_empty() && cli.run.stdin_filename.is_none() && !cli.select.lists_from_git()
+        {
             anyhow::bail!("no command or path specified. Use --help for usage information.");
         }
+        let paths = cli.select.paths(&cli.paths)?;
         let inv = Invocation {
-            paths: &cli.paths,
+            paths: &paths,
             flags: &cli.run,
             select: &cli.select,
             allow_dirty: cli.allow_dirty,
+            changes_file: None,
+            record: true,
         };
         return if let Some(preset_name) = &cli.preset {
             run_preset(preset_name, cli.config.as_deref(), &inv)
@@ -1989,11 +2156,13 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             recursion,
             final_newline,
             trim_blank_lines,
+            strip_bom,
         } => {
             let cfg = CleanConfig {
                 remove_trailing: Some(true),
                 insert_final_newline: Some(final_newline),
                 trim_trailing_blank_lines: Some(trim_blank_lines),
+                strip_bom: Some(strip_bom),
                 file_extensions: common.extensions.clone(),
                 recursive: Some(recursion.enabled()),
             };
@@ -2063,6 +2232,12 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             replace_suffix,
             timestamp_long,
             timestamp_short,
+            regex,
+            dirs,
+            changes_file,
+            no_record,
+            scope,
+            fixes_file,
         } => {
             let case_transform = if to_lowercase {
                 Some("lowercase")
@@ -2100,18 +2275,50 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
                 replace_prefix,
                 replace_suffix,
                 timestamp: timestamp.map(String::from),
+                regex,
+                dirs: Some(dirs),
                 file_extensions: common.extensions.clone(),
             };
-            run_single_step(
-                "rename",
-                Preset {
-                    rename: Some(cfg),
-                    ..preset_of("rename")
-                },
-                &common,
+            let preset = Preset {
+                rename: Some(cfg),
+                ..preset_of("rename")
+            };
+            let paths = common.select.paths(&common.paths)?;
+            let inv = Invocation {
+                paths: &paths,
+                flags: &common.run,
+                select: &common.select,
                 allow_dirty,
-                |o| format!("Renamed {} file(s)", o.files()),
+                changes_file: changes_file.clone(),
+                record: !no_record,
+            };
+            // Refused before anything is renamed, as the changes file is.
+            let fixes_path = (common.run.writes() && !scope.is_empty())
+                .then(|| resolve_record_path(fixes_file, "fixes.json"))
+                .transpose()?;
+            let changes_path = match changes_file {
+                Some(p) => p,
+                None => std::env::current_dir()?.join("changes.json"),
+            };
+            run_single(
+                "rename",
+                &preset,
+                &inv,
+                move |o| {
+                    let what = if dirs {
+                        "file(s) and directories"
+                    } else {
+                        "file(s)"
+                    };
+                    format!("Renamed {} {}", o.files(), what)
+                },
                 "No files needed renaming",
+                |exec| match fixes_path {
+                    Some(fixes_path) if !exec.moves.is_empty() => {
+                        scan_references(&exec.moves, &scope, &changes_path, &fixes_path)
+                    }
+                    _ => Ok(()),
+                },
             )
         }
 
@@ -2207,6 +2414,7 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             replace_with,
             literal,
             ignore_case,
+            word,
         } => {
             if find.len() != replace_with.len() {
                 anyhow::bail!(
@@ -2224,6 +2432,7 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
                             replace,
                             literal,
                             ignore_case,
+                            word,
                         })
                         .collect(),
                 ),
@@ -2251,11 +2460,15 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             recursion,
             text,
             update_year,
+            comment,
+            replace_existing,
         } => {
             let cfg = HeaderConfig {
                 // Allow \n in the argument to stand for a real newline.
                 text: Some(text.replace("\\n", "\n")),
                 update_year: Some(update_year),
+                comment: Some(comment),
+                replace_existing,
                 file_extensions: common.extensions.clone(),
                 recursive: Some(recursion.enabled()),
             };
@@ -2331,6 +2544,27 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             )
         }
 
+        Commands::Ascii { common, recursion } => {
+            let cfg = AsciiConfig {
+                file_extensions: common.extensions.clone(),
+                recursive: Some(recursion.enabled()),
+            };
+            run_single_step(
+                "ascii",
+                Preset {
+                    ascii: Some(cfg),
+                    ..preset_of("ascii")
+                },
+                &common,
+                false,
+                |o| {
+                    let (files, units) = counted(o);
+                    format!("Replaced {} character(s) in {} file(s)", units, files)
+                },
+                "No files needed ASCII normalization",
+            )
+        }
+
         Commands::Init { dirs, dry_run, .. } => run_init(&dirs, dry_run),
 
         Commands::ApplyFixes {
@@ -2338,7 +2572,18 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             dry_run,
         } => run_apply_fixes(&fixes_file, dry_run, allow_dirty),
 
+        Commands::Undo {
+            changes_file,
+            dry_run,
+        } => run_undo(&changes_file, dry_run),
+
         Commands::Presets => run_list_presets(cli.config.as_deref()),
+
+        Commands::Schema => {
+            let schema = serde_json::to_string_pretty(&reformat_core::config::json_schema())?;
+            write_stdout(format!("{}\n", schema).as_bytes())?;
+            Ok(false)
+        }
 
         Commands::Completions { shell } => {
             let mut script = Vec::new();
@@ -2370,7 +2615,9 @@ fn main() -> ExitCode {
 
     let stderr_only = match &cli.command {
         None => cli.run.stdout_is_data(),
-        Some(Commands::Completions { .. } | Commands::Man { out_dir: None }) => true,
+        Some(Commands::Completions { .. } | Commands::Man { out_dir: None } | Commands::Schema) => {
+            true
+        }
         Some(command) => command.common().is_some_and(|c| c.run.stdout_is_data()),
     };
     if let Err(e) = init_logging(cli.verbose, cli.quiet, cli.log_file.clone(), stderr_only) {

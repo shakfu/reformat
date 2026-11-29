@@ -12,7 +12,7 @@ Every transformation is an independent module with its own options struct, sensi
 
 | Transformer | CLI subcommand | What it does |
 |---|---|---|
-| `FileRenamer` | `rename_files` | Case transforms, prefix/suffix operations, timestamps on filenames |
+| `FileRenamer` | `rename_files` | Case transforms, prefix/suffix and regex operations, timestamps on file and directory names. Records each rename for `undo` |
 | `CaseConverter` | `convert` | Convert identifiers between 6 case formats (camel, pascal, snake, screaming snake, kebab, screaming kebab) |
 | `WhitespaceCleaner` | `clean` | Strip trailing whitespace, preserving each line's original terminator |
 | `EmojiTransformer` | `emojis` | Replace task/status emojis with text alternatives, remove decorative emojis |
@@ -23,6 +23,7 @@ Every transformation is an independent module with its own options struct, sensi
 | `HeaderManager` | `header` | Insert or update file headers (license, copyright) with year templating |
 | `StyleStep` | `editorconfig` | Apply `.editorconfig` settings: trailing whitespace, final newline, line endings, and optionally indentation |
 | `TodoFormatter` | `todo` | Restructure `TODO.md` into [pma](https://github.com/shakfu/pma)'s Critical, High, Medium and Low sections |
+| `AsciiNormalizer` | `ascii` | Replace curly quotes, dashes, ellipses and special spaces with ASCII; remove zero-width spaces and soft hyphens |
 
 All transformers share common behaviours: recursive directory traversal, file extension filtering, dry-run mode, and the file selection rules below.
 
@@ -37,8 +38,12 @@ Every command that rewrites contents or names accepts one or more paths, and the
 | `--exclude GLOB` | Skip matching files and directories (repeatable) |
 | `--hidden` | Walk hidden files and directories, such as `.github/` |
 | `--no-ignore` | Ignore `.gitignore` and `.ignore`, and walk `node_modules`, `target`, `dist`, `vendor`, `__pycache__`, `venv`, `.venv` and `build` |
+| `--staged` | Only the files staged in git |
+| `--changed[=REF]` | Only files that differ from `REF` (default `HEAD`), plus untracked files |
 
 By default, hidden entries, those build directories, and anything matched by `.gitignore` are skipped. `.git` is never entered, whatever the flags. Globs use `.gitignore` syntax and are matched relative to the directory walked.
+
+`--staged` and `--changed` cover the whole repository, wherever you run them. Paths, if given, limit the list. Deleted files are left out, and hidden ones need `--hidden`. A staged file counts as uncommitted, so `convert`, `replace`, `rename_files` and `todo` refuse it without `--allow-dirty`. Use them for checks.
 
 A directory you name explicitly is processed even if it is hidden -- `reformat clean ~/.config/nvim` works. A named build directory needs `--no-ignore`. A named hidden file needs `--hidden`.
 
@@ -102,11 +107,13 @@ The project is organised as a Cargo workspace:
 
 - `--diff` prints a unified diff of content changes; `--check` exits 1 when any file would change. Neither writes anything. See [CI and pre-commit](#ci-and-pre-commit)
 
+- `--format json` prints one JSON document; `--format github` prints [GitHub Actions annotations](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/workflow-commands-for-github-actions). Both list each changed file with its first changed line, each move, and each error. Log lines go to stderr
+
 - Exit status 0 on success, 1 when `--check` finds changes, 2 on error. A file that cannot be read or written is reported, the run continues, and the exit status is 2
 
 ## Before you run it
 
-Transformations are applied **in place and are not reversible**. `reformat` has no undo, and only `group` records what it did.
+Transformations are applied **in place**. Content changes are not reversible: git is the undo. Moves are recorded. `rename_files`, `group` and any preset or job with those steps write `changes.json`, and `reformat undo changes.json` moves everything back. See [Undoing renames and groups](#undoing-renames-and-groups).
 
 - Run against a clean working tree, or a backup. `rename_files`, `group`, `convert`, `replace` and `todo` enforce this: they refuse to modify paths with uncommitted changes, untracked files or gitignored files in git, unless given `--allow-dirty`. Gitignored files count when named directly or walked with `--no-ignore`. So do presets and jobs containing those steps. Previews are never refused. If git fails for any reason other than "not a git repository", the run is refused.
 
@@ -176,7 +183,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-reformat-core = "0.4.0"
+reformat-core = "0.5.0"
 ```
 
 ### Case Conversion
@@ -420,8 +427,11 @@ reformat clean --check --final-newline .
 # Show what a preset would change
 reformat -p normalize --diff src/
 
-# Run on the staged files (handles spaces, leading dashes and an empty list)
-git diff --cached --name-only --diff-filter=d -z | xargs -0 -r reformat clean --check --
+# Run on the staged files
+reformat clean --check --staged
+
+# Check only what this branch changed, with inline annotations on the PR
+reformat editorconfig --check --changed=origin/main --format github
 ```
 
 In a diff, a carriage return is shown as `\r`, so line-ending changes are visible. With `--diff`, log lines go to stderr, so `reformat clean --diff . > changes.patch` writes only the diff.
@@ -431,7 +441,7 @@ To run reformat from [pre-commit](https://pre-commit.com), install the binary (`
 ```yaml
 repos:
   - repo: https://github.com/shakfu/reformat
-    rev: 0.4.0
+    rev: 0.5.0
     hooks:
 
       - id: reformat-clean         # trailing whitespace, final newline, trailing blank lines
@@ -548,6 +558,12 @@ Fix the end of each file: add a missing final newline, and remove trailing blank
 reformat clean --final-newline --trim-blank-lines .
 ```
 
+Remove a UTF-8 byte-order mark (off by default):
+
+```bash
+reformat clean --strip-bom .
+```
+
 Clean only the top level of a directory:
 
 ```bash
@@ -579,6 +595,47 @@ Process specific file types:
 ```bash
 reformat emojis -e .md -e .txt project/
 ```
+
+### ASCII Typography
+
+Replace typographic characters with ASCII, in `.md`, `.txt`, `.rst` and `.org` files by default:
+
+```bash
+reformat ascii --diff docs/
+reformat ascii -e .py --check src/
+```
+
+| Characters | Become |
+|---|---|
+| Curly single quotes and primes | `'` |
+| Curly double quotes and double primes | `"` |
+| Hyphen, non-breaking hyphen, figure and en dash, minus sign | `-` |
+| Em dash, horizontal bar | `--` |
+| Ellipsis | `...` |
+| No-break, narrow, en, em, thin and other special spaces | space |
+| Zero-width space, word joiner, soft hyphen, a byte-order mark after the start | removed |
+
+Guillemets and the zero-width joiners U+200C and U+200D are kept: some scripts and emoji sequences need them. A byte-order mark at the start is left for `clean --strip-bom`.
+
+### File Renaming
+
+```bash
+# Lowercase every file name under docs/
+reformat rename_files --to-lowercase docs/
+
+# Rename with a regex on the whole name, before the other transforms
+reformat rename_files --regex '^IMG_(\d+)\.jpeg$' 'photo-${1}.jpg' shots/
+
+# Rename directories too, deepest first
+reformat rename_files --dirs --underscored assets/
+
+# Find references to the renamed files in src/, for apply_fixes
+reformat rename_files --to-lowercase --scope src templates/
+```
+
+- Each rename is recorded in `changes.json` (`--changes-file`). An existing record is refused, as for `group`. `--no-record` writes none, so the renames cannot be undone.
+- `--scope DIR` (repeatable) scans `DIR` and writes the proposed fixes to `fixes.json`. Review it, then run `reformat apply_fixes fixes.json`. Directory renames are not scanned: a bare directory name is an ordinary word.
+- A name that differs only in case from another in the same directory is refused. The two are one file on macOS and Windows.
 
 ### File Grouping
 
@@ -692,6 +749,17 @@ A fix whose recorded text no longer matches the file is skipped. `apply_fixes` r
 
 A `group` step in a preset or job also writes `changes.json`. It takes exactly one directory.
 
+### Undoing renames and groups
+
+```bash
+reformat undo --dry-run changes.json
+reformat undo changes.json
+```
+
+`undo` moves each recorded file and directory back, newest first, then removes the directories `group` created if they are empty. It checks the whole record before moving anything: a file that was deleted or moved again, or an original path that is occupied, refuses the undo. An entry already at its original path is skipped, so an interrupted undo can be rerun. On success the record is deleted.
+
+Content changes and applied reference fixes are not undone; use git. `undo` does not require a clean tree, since the moves it reverses are uncommitted. Design notes: [docs/dev/rename-records-and-undo.md](docs/dev/rename-records-and-undo.md).
+
 ### EditorConfig
 
 `reformat editorconfig` applies the settings `.editorconfig` declares for each file ([spec](https://spec.editorconfig.org/)):
@@ -701,6 +769,8 @@ A `group` step in a preset or job also writes `changes.json`. It takes exactly o
 | `trim_trailing_whitespace = true` | Strip trailing whitespace |
 | `insert_final_newline = true` | Add a missing final newline |
 | `end_of_line` | Convert line endings |
+| `charset = utf-8` | Remove a byte-order mark |
+| `charset = utf-8-bom` | Add a byte-order mark to a non-empty file |
 | `indent_style`, `indent_size`, `tab_width` | Convert indentation, only with `--indent` |
 
 ```bash
@@ -709,7 +779,7 @@ reformat editorconfig --diff src/
 reformat editorconfig --indent .
 ```
 
-Files are selected by `.editorconfig` sections, so `-e` is not accepted; use `--include` and `--exclude`. Indentation is opt-in because `indent_style = space` under `[*]` would also rewrite the tabs a `Makefile` needs, unless the file has its own section. `insert_final_newline = false` and `charset` are ignored.
+Files are selected by `.editorconfig` sections, so `-e` is not accepted; use `--include` and `--exclude`. Indentation is opt-in because `indent_style = space` under `[*]` would also rewrite the tabs a `Makefile` needs, unless the file has its own section. `insert_final_newline = false` is ignored rather than stripping final newlines, as most editors treat it. Other charsets are not converted.
 
 ### Line Ending Normalization
 
@@ -774,7 +844,12 @@ reformat replace --literal -f "cost(\$1)" --replace-with "price(\$1)" src/
 
 # Case-insensitive
 reformat replace -i -f "todo" --replace-with "TODO" src/
+
+# Whole words only: getUser changes, getUserName does not
+reformat replace --literal --word -f getUser --replace-with fetchUser src/
 ```
+
+`--word` puts a word boundary at each end of a regex. With `--literal`, it adds one only beside a word character, so `-f '$x'` still matches.
 
 ### File Header Management
 
@@ -792,7 +867,18 @@ reformat header --text "// Header" --dry-run src/
 
 # Process specific file types
 reformat header --text "# License" -e .py src/
+
+# One body, each file's comment syntax: // for .rs, # for .py, /* */ for .css
+reformat header --comment --text "SPDX-License-Identifier: MIT" .
+
+# Replace an old licence comment at the top instead of adding a second header
+reformat header --comment --text "Copyright {year} NewCo" --update-year --replace-existing "Copyright .* OldCo" src/
+
+# Fail CI if a file lacks the header
+reformat header --comment --text "SPDX-License-Identifier: MIT" --check .
 ```
+
+With `--comment`, a file whose syntax is unknown is skipped, and without `-e` every file with a known syntax is processed. `--replace-existing REGEX` replaces the comment block at the top of a file when the block matches. Without `--comment`, the header text must start with a comment marker, which says where the old block ends.
 
 ### Presets
 
@@ -838,26 +924,49 @@ reformat -p code -d src/
 # Run a different preset
 reformat -p templates web/templates/
 
-# List the presets and their steps
+# List the presets and their steps, and check each one
 reformat presets
 reformat presets --config ci/reformat.json
 ```
+
+`reformat presets` exits 2 if a preset could not run: an unknown step, a bad value, or a regex or glob that does not compile.
+
+A step can carry its own config as an object with a `use` key. One step type can then run twice with different settings:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/shakfu/reformat/main/reformat.schema.json",
+  "licence": {
+    "exclude": ["vendor"],
+    "steps": [
+      { "use": "header", "text": "// Copyright {year} MyOrg", "update_year": true, "file_extensions": [".rs", ".go"] },
+      { "use": "header", "text": "# Copyright {year} MyOrg", "update_year": true, "file_extensions": [".py"] },
+      "clean"
+    ]
+  }
+}
+```
+
+A preset can also set `file_extensions` and `recursive`, which apply to every step that leaves them unset, and `include` and `exclude` globs, which add to `--include` and `--exclude`. `todo` keeps selecting by file name.
+
+`$schema` points editors at the JSON Schema for completion and validation. `reformat schema` prints it.
 
 **Available step configuration options:**
 
 | Step | Options |
 |------|---------|
-| `rename` | `case_transform` (lowercase/uppercase/capitalize), `space_replace` (underscore/hyphen), `file_extensions`, `recursive`, `include_symlinks` |
+| `rename` | `case_transform` (lowercase/uppercase/capitalize), `space_replace` (underscore/hyphen), `regex` (`[find, replace]`), `dirs`, `file_extensions`, `recursive`, `include_symlinks` |
 | `emojis` | `replace_task_emojis`, `remove_other_emojis`, `file_extensions`, `recursive` |
-| `clean` | `remove_trailing`, `insert_final_newline`, `trim_trailing_blank_lines`, `file_extensions`, `recursive` |
+| `clean` | `remove_trailing`, `insert_final_newline`, `trim_trailing_blank_lines`, `strip_bom`, `file_extensions`, `recursive` |
 | `convert` | `from_format`, `to_format`, `file_extensions`, `recursive`, `prefix`, `suffix`, `glob`, `word_filter` |
 | `group` | `separator`, `min_count`, `strip_prefix`, `from_suffix`, `recursive` |
 | `endings` | `style` (lf/crlf/cr), `file_extensions`, `recursive` |
 | `indent` | `style` (spaces/tabs), `width`, `file_extensions`, `recursive` |
-| `replace` | `patterns` (array of `{find, replace, literal, ignore_case}`; the last two default to false), `file_extensions`, `recursive` |
-| `header` | `text`, `update_year`, `file_extensions`, `recursive` |
+| `replace` | `patterns` (array of `{find, replace, literal, ignore_case, word}`; the last three default to false), `file_extensions`, `recursive` |
+| `header` | `text`, `update_year`, `comment`, `replace_existing`, `file_extensions`, `recursive` |
 | `editorconfig` | `indent`, `recursive` |
 | `todo` | `default_priority` (critical/high/medium/low), `file_names`, `recursive` |
+| `ascii` | `file_extensions`, `recursive` |
 
 Steps without explicit configuration use sensible defaults.
 

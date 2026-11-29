@@ -97,7 +97,7 @@ impl ContentReplacer {
 ///
 /// The regex crate expands such a reference to the empty string. `$1_new`
 /// names a group `1_new`, so it silently deleted the match.
-fn check_group_refs(regex: &Regex, find: &str, replace: &str) -> crate::Result<()> {
+pub(crate) fn check_group_refs(regex: &Regex, find: &str, replace: &str) -> crate::Result<()> {
     let bytes = replace.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

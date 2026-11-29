@@ -71,11 +71,22 @@ pub struct StepTotals {
     pub units: usize,
 }
 
+/// One file a run changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    /// Path of the file.
+    pub path: PathBuf,
+    /// Each step's change count for this file, in step order.
+    pub units: Vec<usize>,
+}
+
 /// Outcome of [`run_content_steps`].
 #[derive(Debug, Clone, Default)]
 pub struct RunReport {
     /// Per-step totals, in step order.
     pub steps: Vec<StepTotals>,
+    /// Every changed file, in the order processed.
+    pub changed: Vec<ChangedFile>,
     /// Files changed by at least one step.
     pub files_changed: usize,
     /// Files at least one step accepted.
@@ -168,13 +179,17 @@ where
         match apply_steps(steps, &active, &file, dry_run) {
             Ok(Some((original, updated, units))) => {
                 report.files_changed += 1;
-                for (i, n) in units.into_iter().enumerate() {
+                for (i, &n) in units.iter().enumerate() {
                     if n > 0 {
                         report.steps[i].files += 1;
                         report.steps[i].units += n;
                     }
                 }
                 on_change(&file, &original, &updated);
+                report.changed.push(ChangedFile {
+                    path: file.path,
+                    units,
+                });
             }
             Ok(None) => {}
             Err(e) => {

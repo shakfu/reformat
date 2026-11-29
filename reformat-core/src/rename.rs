@@ -1,6 +1,6 @@
 //! File renaming transformer
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -66,6 +66,11 @@ pub struct RenameOptions {
     pub dry_run: bool,
     /// Include symbolic links in processing
     pub include_symlinks: bool,
+    /// A regex and its replacement, applied to the whole name before the
+    /// other transforms. `$1` refers to a capture group
+    pub regex: Option<(regex::Regex, String)>,
+    /// Rename directories as well as files
+    pub dirs: bool,
 }
 
 impl Default for RenameOptions {
@@ -83,7 +88,58 @@ impl Default for RenameOptions {
             recursive: true,
             dry_run: false,
             include_symlinks: false,
+            regex: None,
+            dirs: false,
         }
+    }
+}
+
+impl RenameOptions {
+    /// Compiles `find` for [`RenameOptions::regex`], rejecting a replacement
+    /// that refers to a group `find` lacks.
+    pub fn compile_regex(find: &str, replace: &str) -> crate::Result<(regex::Regex, String)> {
+        let re = regex::Regex::new(find)?;
+        crate::replace::check_group_refs(&re, find, replace)?;
+        Ok((re, replace.to_string()))
+    }
+}
+
+/// The names in each directory a rename run has touched, by lowercase name,
+/// as they stand after the renames so far. Two names that differ only in
+/// case are one entry on macOS and Windows.
+#[derive(Default)]
+struct CaseIndex(HashMap<PathBuf, HashMap<String, Vec<String>>>);
+
+impl CaseIndex {
+    fn names(&mut self, dir: &Path) -> &mut HashMap<String, Vec<String>> {
+        self.0.entry(dir.to_path_buf()).or_insert_with(|| {
+            let mut names: HashMap<String, Vec<String>> = HashMap::new();
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                names.entry(name.to_lowercase()).or_default().push(name);
+            }
+            names
+        })
+    }
+
+    /// Another name in `dir` that equals `new` apart from case, ignoring `old`.
+    fn clash(&mut self, dir: &Path, old: &str, new: &str) -> Option<String> {
+        self.names(dir)
+            .get(&new.to_lowercase())?
+            .iter()
+            .find(|n| *n != old && *n != new)
+            .cloned()
+    }
+
+    fn renamed(&mut self, dir: &Path, old: &str, new: &str) {
+        let names = self.names(dir);
+        if let Some(v) = names.get_mut(&old.to_lowercase()) {
+            v.retain(|n| n != old);
+        }
+        names
+            .entry(new.to_lowercase())
+            .or_default()
+            .push(new.to_string());
     }
 }
 
@@ -100,6 +156,9 @@ pub struct RenameStats {
     pub skipped: usize,
     /// One message per skipped file
     pub errors: Vec<String>,
+    /// `(from, to)` for each rename, in the order performed. A dry run lists
+    /// the renames it would make.
+    pub renames: Vec<(PathBuf, PathBuf)>,
 }
 
 /// File renamer for transforming file names
@@ -129,7 +188,7 @@ impl FileRenamer {
 
         // For symlinks, check if it's a symlink (not a directory symlink)
         // For regular files, check is_file()
-        if !is_symlink && !path.is_file() {
+        if !is_symlink && !(path.is_file() || self.options.dirs && path.is_dir()) {
             return false;
         }
 
@@ -304,7 +363,15 @@ impl FileRenamer {
     ///
     /// Hidden names are skipped. Paths inside `.git` are always refused.
     pub fn rename_file(&self, path: &Path, is_symlink: bool) -> crate::Result<bool> {
-        self.rename_one(path, is_symlink, true, &mut HashSet::new())
+        Ok(self
+            .rename_one(
+                path,
+                is_symlink,
+                true,
+                &mut HashSet::new(),
+                &mut CaseIndex::default(),
+            )?
+            .is_some())
     }
 
     /// The path `path` would be renamed to, or `None` if its name is unchanged.
@@ -314,10 +381,23 @@ impl FileRenamer {
             .and_then(|n| n.to_str())
             .ok_or_else(|| anyhow::anyhow!("Invalid filename"))?;
 
+        let replaced = match &self.options.regex {
+            Some((re, with)) => re.replace_all(file_name, with.as_str()),
+            None => std::borrow::Cow::Borrowed(file_name),
+        };
+        if replaced.is_empty() {
+            anyhow::bail!("renaming '{}' would leave an empty name", file_name);
+        }
+
         // A leading dot marks a hidden file, not an extension, and stays first.
-        let rest = file_name.trim_start_matches('.');
-        let hidden = &file_name[..file_name.len() - rest.len()];
-        let (name, extension) = split_extension(rest);
+        let rest = replaced.trim_start_matches('.');
+        let hidden = &replaced[..replaced.len() - rest.len()];
+        // A directory's name has no extension: `v1.2` is not `v1` plus `2`.
+        let (name, extension) = if path.is_dir() {
+            (rest, None)
+        } else {
+            split_extension(rest)
+        };
 
         // Detect separator style from the filename
         let separator = Self::detect_separator(name);
@@ -356,24 +436,38 @@ impl FileRenamer {
         is_symlink: bool,
         skip_hidden: bool,
         claimed: &mut HashSet<PathBuf>,
-    ) -> crate::Result<bool> {
+        cases: &mut CaseIndex,
+    ) -> crate::Result<Option<PathBuf>> {
         if !self.should_process(path, is_symlink, skip_hidden) {
-            return Ok(false);
+            return Ok(None);
         }
 
         let Some(new_path) = self.target_path(path)? else {
-            return Ok(false);
+            return Ok(None);
         };
 
         // A target that exists is only acceptable for a case-only rename on a
         // case-insensitive filesystem, where both names are one entry.
         let taken = new_path.symlink_metadata().is_ok() && !same_entry(path, &new_path);
-        if taken || !claimed.insert(new_path.clone()) {
+        if taken || claimed.contains(&new_path) {
             return Err(anyhow::anyhow!(
                 "Target file already exists: '{}'",
                 new_path.display()
             ));
         }
+        let parent = path.parent().unwrap_or(Path::new("."));
+        let old_name = path.file_name().unwrap_or_default().to_string_lossy();
+        let new_name = new_path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(other) = cases.clash(parent, &old_name, &new_name) {
+            anyhow::bail!(
+                "'{}' differs only in case from '{}' in the same directory; \
+                 they are one name on macOS and Windows",
+                new_name,
+                other
+            );
+        }
+        claimed.insert(new_path.clone());
+        cases.renamed(parent, &old_name, &new_name);
 
         if self.options.dry_run {
             log::info!(
@@ -386,7 +480,7 @@ impl FileRenamer {
             log::info!("Renamed '{}' -> '{}'", path.display(), new_path.display());
         }
 
-        Ok(true)
+        Ok(Some(new_path))
     }
 
     /// Processes a directory or file, returning the number renamed.
@@ -409,14 +503,26 @@ impl FileRenamer {
             .unwrap_or(false);
 
         if path.is_file() || path_is_symlink {
-            self.record(self.rename_file(path, path_is_symlink), path, &mut stats);
+            let renamed = self.rename_one(
+                path,
+                path_is_symlink,
+                true,
+                &mut HashSet::new(),
+                &mut CaseIndex::default(),
+            );
+            self.record(renamed, path, &mut stats);
         } else if path.is_dir() {
-            let files = crate::walk::walk_files_and_symlinks(
+            let mut files: Vec<(PathBuf, bool)> = crate::walk::walk_files_and_symlinks(
                 path,
                 self.options.recursive,
                 self.options.include_symlinks,
             )
             .collect();
+            if self.options.dirs {
+                files.extend(
+                    crate::walk::walk_dirs(path, self.options.recursive).map(|d| (d, false)),
+                );
+            }
             return Ok(self.rename_paths(files));
         }
 
@@ -439,9 +545,10 @@ impl FileRenamer {
                 .then_with(|| a.0.cmp(&b.0))
         });
         let mut claimed = HashSet::new();
+        let mut cases = CaseIndex::default();
         for (file_path, is_symlink) in files {
             self.record(
-                self.rename_one(&file_path, is_symlink, false, &mut claimed),
+                self.rename_one(&file_path, is_symlink, false, &mut claimed, &mut cases),
                 &file_path,
                 &mut stats,
             );
@@ -450,10 +557,13 @@ impl FileRenamer {
     }
 
     /// Folds one file's result into the run statistics, logging any failure.
-    fn record(&self, result: crate::Result<bool>, path: &Path, stats: &mut RenameStats) {
+    fn record(&self, result: crate::Result<Option<PathBuf>>, path: &Path, stats: &mut RenameStats) {
         match result {
-            Ok(true) => stats.renamed += 1,
-            Ok(false) => {}
+            Ok(Some(new_path)) => {
+                stats.renamed += 1;
+                stats.renames.push((path.to_path_buf(), new_path));
+            }
+            Ok(None) => {}
             Err(e) => {
                 let message = format!("{}: {}", path.display(), e);
                 log::warn!("Skipping {}", message);
@@ -1881,5 +1991,81 @@ mod tests {
         });
         assert!(renamer.rename_file(&path, false).unwrap());
         assert!(tmp.path().join("my_build").exists());
+    }
+
+    fn renamer(options: RenameOptions) -> FileRenamer {
+        FileRenamer::new(options)
+    }
+
+    #[test]
+    fn test_regex_rename_applies_to_the_whole_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("IMG_0042.jpeg"), "x").unwrap();
+        let r = renamer(RenameOptions {
+            regex: Some(
+                RenameOptions::compile_regex(r"^IMG_(\d+)\.jpeg$", "photo-$1.jpg").unwrap(),
+            ),
+            ..Default::default()
+        });
+        let stats = r.process_with_stats(dir).unwrap();
+        assert_eq!(stats.renamed, 1, "{:?}", stats.errors);
+        assert!(dir.join("photo-0042.jpg").exists());
+        assert!(RenameOptions::compile_regex("a", "$1").is_err());
+    }
+
+    #[test]
+    fn test_dirs_are_renamed_after_their_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("My Dir.v2")).unwrap();
+        fs::write(dir.join("My Dir.v2/A File.txt"), "x").unwrap();
+        let r = renamer(RenameOptions {
+            space_replace: SpaceReplace::Underscore,
+            dirs: true,
+            ..Default::default()
+        });
+        let stats = r.process_with_stats(dir).unwrap();
+        assert_eq!(stats.renamed, 2, "{:?}", stats.errors);
+        assert!(
+            dir.join("My_Dir.v2/A_File.txt").exists(),
+            "no extension split for dirs"
+        );
+        assert_eq!(stats.renames[1].1, dir.join("My_Dir.v2"));
+    }
+
+    #[test]
+    fn test_case_only_clash_with_a_sibling_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // `README.md` is a different file from `readme.md` on Linux only.
+        fs::write(dir.join("readme.md"), "a").unwrap();
+        let r = renamer(RenameOptions {
+            regex: Some(RenameOptions::compile_regex("^notes", "README").unwrap()),
+            ..Default::default()
+        });
+        fs::write(dir.join("notes.md"), "b").unwrap();
+        let stats = r.process_with_stats(dir).unwrap();
+        assert_eq!(stats.renamed, 0);
+        // On a case-insensitive filesystem `README.md` names `readme.md`, so
+        // the existing-target check refuses it first.
+        assert!(
+            stats.errors[0].contains("differs only in case")
+                || stats.errors[0].contains("already exists"),
+            "{:?}",
+            stats.errors
+        );
+        assert_eq!(fs::read_to_string(dir.join("readme.md")).unwrap(), "a");
+        assert!(dir.join("notes.md").exists());
+
+        // Two renames in one run that differ only in case clash too.
+        fs::remove_file(dir.join("readme.md")).unwrap();
+        fs::write(dir.join("b.MD"), "c").unwrap();
+        let r = renamer(RenameOptions {
+            regex: Some(RenameOptions::compile_regex(r"^(?:notes|b)\.", "X.").unwrap()),
+            ..Default::default()
+        });
+        let stats = r.process_with_stats(dir).unwrap();
+        assert_eq!((stats.renamed, stats.skipped), (1, 1), "{:?}", stats.errors);
     }
 }

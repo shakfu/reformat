@@ -6,10 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+This release breaks the library API. See Changed.
+
 ### Added
 
 - `todo` restructures `TODO.md` files into [pma](https://github.com/shakfu/pma)'s format: `# TODO`, then `## Critical`, `## High`, `## Medium` and `## Low`. Items in other sections move to `--default-priority` (Medium) under a `###` group named after their section. It needs a clean tree, as `replace` does, because it moves content between sections.
 - `init --todo` creates an empty pma-style `TODO.md` in each directory named. It never overwrites one. A separate command over a `--create` flag on `todo`, so content steps still only rewrite files they are given. `init` is the scaffolding verb and takes a target flag. A bare `init` is an error, which leaves its default free for a later target.
+- `rename_files`, and any preset or job that renames or groups, records its moves in `changes.json` (`--changes-file` for `rename_files`). One record per run, so a pipeline's renames and group moves reverse together. Records stay in the work tree, as `group`'s always have, over a hidden state directory, so they can be reviewed. Design: [docs/dev/rename-records-and-undo.md](docs/dev/rename-records-and-undo.md).
+- `reformat undo changes.json` moves recorded files and directories back and removes empty created directories. It checks the whole record against the tree before moving anything. Entries already restored are skipped, so an interrupted undo can be rerun.
+- `rename_files --scope DIR` writes proposed reference fixes to `fixes.json` for `apply_fixes`. `--regex FIND REPLACE` rewrites the whole name before the other transforms, and `--dirs` renames directories too.
+- `--format json` and `--format github` report changed files, their first changed line, moves and errors on stdout. Log lines go to stderr.
+- `--staged` and `--changed[=REF]` take the file list from git, over the whole repository. They replace a `git diff -z | xargs -0 -r` pipeline.
+- Preset steps can be objects, `{"use": "header", ...}`, each with its own config, so a step type can run twice. Presets can set `file_extensions`, `recursive`, `include` and `exclude` for all their steps.
+- `header --comment` takes the body only and writes it in each file's comment syntax. `--replace-existing REGEX` replaces a matching comment block at the top of a file instead of adding a second header.
+- `reformat schema` prints the JSON Schema of `reformat.json`, published as `reformat.schema.json`. A top-level `$schema` key is ignored. `reformat presets` checks every preset and exits 2 if one could not run.
+- `ascii` replaces curly quotes, dashes, ellipses and special spaces with ASCII, and removes zero-width spaces and soft hyphens. It defaults to prose extensions, as `emojis` does.
+- `replace --word` (`word` in config) matches whole words only.
+- `clean --strip-bom` removes a UTF-8 byte-order mark. `editorconfig` applies `charset`: `utf-8` removes a byte-order mark and `utf-8-bom` adds one.
 
 ### Security
 
@@ -28,10 +43,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `write_atomic` refuses a read-only file. The rename needs only directory permission, so read-only files were being replaced. It also syncs the parent directory on Unix.
 - `rename` treats an empty stem as an error: `--rm-prefix foo` turned `foo.txt` into the hidden `.txt`.
 - A failed run no longer claims success. A file whose write failed was logged as cleaned, because the line was logged before the write, and an unreadable directory printed "No files needed cleaning" before the error.
-- `README.md` pins `rev: 0.4.0`, matching the tag format the repository uses.
+- `README.md` pins `rev: 0.5.0`, matching the tag format the repository uses.
 
 ### Changed
 
+- `rename_files` refuses to start when `changes.json` exists, as `group` does. Outside git, a second rename needs the first record removed, `--changes-file`, or `--no-record`, which writes none.
+- `rename_files` refuses a name that differs only in case from another in the same directory. The two would be one file on macOS and Windows.
+- `editorconfig` and the `reformat-editorconfig` hook remove byte-order marks under `charset = utf-8`, which many `.editorconfig` files set for `[*]`.
+- In a pipeline, `changes.json` paths are relative to the current directory, not the group directory, so moves from several steps share one base. A standalone `group` record is unchanged.
+- Library: `Preset::steps` is a `Vec<StepEntry>`, and `Preset::resolve` returns each step with its config. `RenameStats`, `RunReport`, `RenameOptions`, `HeaderOptions`, `WhitespaceOptions`, `FileStyle`, `ReplacePatternEntry`, `HeaderConfig`, `CleanConfig` and `RenameConfig` have new fields, so struct literals without `..Default::default()` no longer compile. The `schema` feature adds `config::json_schema`.
 - `emojis` defaults to prose extensions: `.md`, `.txt`, `.rst`, `.org`. In source code an emoji may sit in a string literal. This also narrows the default command and the `reformat-emojis` hook. Pass `-e` to opt in. Limiting the extensions was chosen over adding `emojis` to the dirty-tree guard, which would refuse the staged files a pre-commit hook receives.
 - `endings` no longer defaults to `.bat`, and `indent` no longer defaults to `.go`. `cmd.exe` can misread labels in LF batch files, and `gofmt` requires tabs.
 - `clean` strips only spaces and tabs. It deleted form feeds and non-breaking spaces at line ends.

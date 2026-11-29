@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use reformat_core::config::{validate_steps, ReformatConfig};
+use reformat_core::config::ReformatConfig;
 use reformat_core::Preset;
 
 pub const CONFIG_FILENAME: &str = "reformat.json";
@@ -16,8 +16,14 @@ pub fn load_config_file(path: &Path) -> anyhow::Result<ReformatConfig> {
     log::debug!("Loading config from: {}", path.display());
     let content = fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("failed to read {}: {}", path.display(), e))?;
-    serde_json::from_str(&content)
-        .map_err(|e| anyhow::anyhow!("failed to parse {}: {}", path.display(), e))
+    let parse_error =
+        |e: serde_json::Error| anyhow::anyhow!("failed to parse {}: {}", path.display(), e);
+    let mut value: serde_json::Value = serde_json::from_str(&content).map_err(parse_error)?;
+    // Editors find the schema through `$schema`; it is not a preset.
+    if let Some(map) = value.as_object_mut() {
+        map.remove("$schema");
+    }
+    serde_json::from_value(value).map_err(parse_error)
 }
 
 /// Load and parse `reformat.json` from the given directory.
@@ -87,7 +93,7 @@ pub fn get_preset<'a>(config: &'a ReformatConfig, name: &str) -> anyhow::Result<
             }
         )
     })?;
-    validate_steps(name, &preset.steps)?;
+    preset.resolve(name)?;
     Ok(preset)
 }
 

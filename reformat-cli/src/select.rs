@@ -88,6 +88,7 @@ pub fn discover(
                 selection,
                 recursive,
                 include_symlinks,
+                false,
                 &mut errors,
                 &mut |f| {
                     if seen.insert(std::path::absolute(&f.target.path).unwrap_or_default()) {
@@ -148,11 +149,41 @@ pub fn named_file_selected(path: &Path, selection: &Selection) -> anyhow::Result
     Ok(true)
 }
 
+/// The directories under each of `paths`, not the paths themselves, selected
+/// as [`discover`] selects files. Paths that are not directories are skipped.
+pub fn discover_dirs(
+    paths: &[PathBuf],
+    selection: &Selection,
+    recursive: bool,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<String>)> {
+    let mut dirs = Vec::new();
+    let mut errors = Vec::new();
+    for root in paths.iter().filter(|p| p.is_dir()) {
+        if reformat_core::walk::in_git_dir(root) {
+            continue;
+        }
+        walk_dir(
+            root,
+            selection,
+            recursive,
+            false,
+            true,
+            &mut errors,
+            &mut |f| dirs.push(f.target.path),
+        )?;
+    }
+    dirs.sort();
+    dirs.dedup();
+    Ok((dirs, errors))
+}
+
+/// Emits the files under `root`, or with `want_dirs` the directories below it.
 fn walk_dir(
     root: &Path,
     selection: &Selection,
     recursive: bool,
     include_symlinks: bool,
+    want_dirs: bool,
     errors: &mut Vec<String>,
     emit: &mut dyn FnMut(Found),
 ) -> anyhow::Result<()> {
@@ -202,7 +233,12 @@ fn walk_dir(
             continue;
         };
         let is_symlink = file_type.is_symlink();
-        if !(file_type.is_file() || include_symlinks && is_symlink) {
+        let wanted = if want_dirs {
+            file_type.is_dir() && entry.depth() > 0
+        } else {
+            file_type.is_file() || include_symlinks && is_symlink
+        };
+        if !wanted {
             continue;
         }
         emit(Found {

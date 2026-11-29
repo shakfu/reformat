@@ -851,3 +851,63 @@ fn test_group_keeps_record_when_a_directory_cannot_be_read() {
     let record = std::fs::read_to_string(dir.join("changes.json")).unwrap();
     assert!(record.contains("q_1.txt"), "{record}");
 }
+
+#[test]
+fn test_staged_and_changed_take_the_file_list_from_git() {
+    if !git_available() {
+        eprintln!("skipping: git not available");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    init_repo(dir);
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/staged.txt"), "s \n").unwrap();
+    std::fs::write(dir.join("untracked.txt"), "u \n").unwrap();
+    std::fs::write(dir.join(".hidden.txt"), "h \n").unwrap();
+    assert!(git(dir, &["add", "sub/staged.txt", ".hidden.txt"]));
+
+    // Run from a subdirectory: the lists cover the whole repository.
+    let out = run(
+        &dir.join("sub"),
+        &["clean", "--check", "--format", "json", "--staged"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let paths: Vec<&str> = doc["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["staged.txt"], "hidden files need --hidden");
+
+    let out = run(dir, &["clean", "--check", "--format", "json", "--changed"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let paths: Vec<&str> = doc["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["sub/staged.txt", "untracked.txt"]);
+
+    // README.md and Notes.md are committed and unchanged, so not listed.
+    let out = run(dir, &["clean", "--staged", "README.md"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("README.md")).unwrap(),
+        "Title \ntext \n"
+    );
+
+    let out = run(dir, &["clean", "--staged"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sub/staged.txt")).unwrap(),
+        "s\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("untracked.txt")).unwrap(),
+        "u \n"
+    );
+}

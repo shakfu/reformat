@@ -25,6 +25,9 @@ pub struct FileStyle {
     pub trim_trailing_whitespace: bool,
     /// Ensure a non-empty file ends with a line terminator.
     pub insert_final_newline: bool,
+    /// `Some(true)` adds a UTF-8 byte-order mark to a non-empty file,
+    /// `Some(false)` removes one.
+    pub bom: Option<bool>,
 }
 
 impl FileStyle {
@@ -34,6 +37,7 @@ impl FileStyle {
             && self.end_of_line.is_none()
             && !self.trim_trailing_whitespace
             && !self.insert_final_newline
+            && self.bom.is_none()
     }
 }
 
@@ -117,6 +121,17 @@ impl<F: Fn(&Path) -> FileStyle> ContentStep for StyleStep<F> {
             if let Some((next, _)) = step.transform(&current, file) {
                 current = next;
             }
+        }
+        match style.bom {
+            Some(false) => {
+                if let Some(rest) = current.strip_prefix('\u{FEFF}') {
+                    current = rest.to_string();
+                }
+            }
+            Some(true) if !current.is_empty() && !current.starts_with('\u{FEFF}') => {
+                current.insert(0, '\u{FEFF}');
+            }
+            _ => {}
         }
         // The steps keep one output line per input line. Counted here, a line
         // both trimmed and given a new ending is one change, not two.
@@ -216,5 +231,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(trim_only, "    x  \n"), "    x\n");
+    }
+
+    #[test]
+    fn test_charset_bom() {
+        let bom = |b| FileStyle {
+            bom: Some(b),
+            ..Default::default()
+        };
+        assert_eq!(run(bom(true), "a\n"), "\u{FEFF}a\n");
+        assert_eq!(run(bom(true), "\u{FEFF}a\n"), "\u{FEFF}a\n");
+        assert_eq!(run(bom(true), ""), "");
+        assert_eq!(run(bom(false), "\u{FEFF}a\n"), "a\n");
     }
 }
