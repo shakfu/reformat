@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
 
   # Each declared MSRV must actually build, or users on an older toolchain get
   # a confusing compile error instead of a clear version message. The floors

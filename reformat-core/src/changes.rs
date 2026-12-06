@@ -319,7 +319,10 @@ mod tests {
         let mut record = ChangeRecord::new("p", base);
         record.add_move(&base.join("src/A.txt"), &base.join("src/a.txt"), false);
         record.add_move(&base.join("Dir"), &base.join("dir"), true);
-        record.add_move(Path::new("/elsewhere/x"), Path::new("/elsewhere/y"), false);
+        // A real absolute path: `/elsewhere` has no drive letter on Windows.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (x, y) = (elsewhere.path().join("x"), elsewhere.path().join("y"));
+        record.add_move(&x, &y, false);
 
         let mut group = ChangeRecord::new("group", &base.join("t"));
         group.add_directory_created("x");
@@ -330,7 +333,7 @@ mod tests {
             record.file_moves(),
             [
                 ("src/A.txt", "src/a.txt"),
-                ("/elsewhere/x", "/elsewhere/y"),
+                (to_slash(&x).as_str(), to_slash(&y).as_str()),
                 ("t/x_1.txt", "t/x/x_1.txt")
             ]
         );
