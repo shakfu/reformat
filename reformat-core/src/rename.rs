@@ -628,7 +628,7 @@ fn split_extension(name: &str) -> (&str, Option<&str>) {
 /// name on a case-insensitive filesystem do. Symbolic links are not followed:
 /// a link and its target are different entries, and renaming one over the
 /// other destroys the target.
-fn same_entry(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
     let (Some(na), Some(nb)) = (a.file_name(), b.file_name()) else {
         return false;
     };

@@ -70,6 +70,16 @@ impl Simulation {
     }
 }
 
+/// True if the parent directory lists `path`'s file name with this exact case.
+fn has_exact_name(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    fs::read_dir(parent)
+        .map(|it| it.flatten().any(|e| e.file_name() == name))
+        .unwrap_or(false)
+}
+
 /// Moves every file and directory in `record` back, newest change first, and
 /// removes the directories it created if they are empty.
 ///
@@ -118,6 +128,19 @@ pub fn undo(record: &ChangeRecord, dry_run: bool) -> crate::Result<UndoReport> {
                 sim.apply(&to, &from, is_dir);
             }
             (false, true) => report.already_undone += 1,
+            // A case-only rename on a case-insensitive filesystem: both
+            // spellings exist, so the name stored on disk decides.
+            (true, true) if crate::rename::same_entry(&sim.on_disk(&to), &sim.on_disk(&from)) => {
+                if has_exact_name(&sim.on_disk(&to)) {
+                    plan.push(Op::MoveBack {
+                        to: to.clone(),
+                        from: from.clone(),
+                    });
+                    sim.apply(&to, &from, is_dir);
+                } else {
+                    report.already_undone += 1;
+                }
+            }
             (true, true) => problems.push(format!(
                 "{} cannot move back: {} exists",
                 to.display(),
@@ -225,7 +248,7 @@ mod tests {
         assert_eq!(report.moved_back, 4);
         assert!(base.join("a.txt").exists());
         assert!(base.join("D/F.txt").exists());
-        assert!(!base.join("d").exists());
+        assert!(has_exact_name(&base.join("D")) && !has_exact_name(&base.join("d")));
     }
 
     #[test]
@@ -242,6 +265,21 @@ mod tests {
             base.join("new1.txt").exists(),
             "nothing may move on conflict"
         );
+    }
+
+    #[test]
+    fn test_case_only_rename_is_undone_then_skipped() {
+        let tmp = tree(&["readme.md"]);
+        let base = tmp.path();
+        let mut record = ChangeRecord::new("rename", base);
+        record.add_file_moved("README.md", "readme.md");
+
+        let report = undo(&record, false).unwrap();
+        assert_eq!(report.moved_back, 1, "{:?}", report.errors);
+        assert!(has_exact_name(&base.join("README.md")));
+
+        let report = undo(&record, false).unwrap();
+        assert_eq!((report.moved_back, report.already_undone), (0, 1));
     }
 
     #[test]
