@@ -992,6 +992,30 @@ fn test_undo_reverses_a_pipeline_with_rename_and_group() {
     assert!(!dir.join("t/x").exists(), "the group directory is removed");
 }
 
+/// Group once canonicalized its path, so its moves did not chain with the
+/// rename moves when the path went through a symlink (or an 8.3 name on Windows).
+#[cfg(unix)]
+#[test]
+fn test_undo_chains_rename_and_group_through_a_symlinked_path() {
+    let tmp = fixture(&[
+        ("real/t/X_1.txt", "1"),
+        ("real/t/X_2.txt", "2"),
+        (
+            "reformat.json",
+            r#"{"p": {"steps": ["rename", "group"], "rename": {"case_transform": "lowercase"}}}"#,
+        ),
+    ]);
+    let dir = tmp.path();
+    std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
+    let out = run(dir, &["-p", "p", "link/t"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(read(dir, "changes.json").contains(r#""to": "link/t/x/x_1.txt""#));
+
+    let out = run(dir, &["undo", "changes.json"]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(read(dir, "real/t/X_1.txt"), "1");
+}
+
 #[test]
 fn test_undo_refuses_a_record_that_no_longer_matches() {
     let tmp = fixture(&[("A.txt", "a"), ("B.txt", "b")]);

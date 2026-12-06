@@ -1550,7 +1550,7 @@ fn group_selected(
             .into_iter()
             .filter_map(|f| f.target.path.canonicalize().ok())
             .collect();
-    Ok(grouper.with_filter(move |p| keep.contains(p)))
+    Ok(grouper.with_filter(move |p| p.canonicalize().is_ok_and(|p| keep.contains(&p))))
 }
 
 /// Resolves where a JSON record should be written, refusing an existing file.

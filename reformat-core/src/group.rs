@@ -323,7 +323,9 @@ impl FileGrouper {
 
     /// Processes a directory and returns full result with change tracking
     pub fn process_with_changes(&self, path: &Path) -> crate::Result<GroupResult> {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        // Not canonicalize: a symlink or Windows 8.3 name in `path` must keep
+        // the spelling the other steps record, or undo cannot chain the moves.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let mut changes = ChangeRecord::new("group", &path).with_options(&self.options);
         let mut total_stats = GroupStats::default();
 

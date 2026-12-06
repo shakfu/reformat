@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `undo` refused a pipeline record whose path went through a symlink, or a Windows 8.3 short name such as `RUNNER~1`. `group` recorded canonicalized paths while `rename` recorded the given spelling, so the two steps' moves did not chain. `group` now keeps the given spelling.
+
 ## [0.5.0] - 2026-11-29
 
 This release breaks the library API. See Changed.
